@@ -3,7 +3,7 @@
 // are not re-rendered while the rest is still coming in.
 import { h, icon, toast, pickImages, confirmBox } from './dom.js';
 import { topbar, section, notice, viewPhoto, menu, autoGrow, errText } from './ui-common.js';
-import { createRich, plainText } from './rich.js';
+import { createRich, plainText, inlineNode } from './rich.js';
 import { parseTeach } from './solve.js';
 import { startTeach, startAsk, sendAsk, prepareShots } from './flows.js';
 
@@ -12,7 +12,8 @@ const QUICK = ['换一种讲法', '再出一道同类题', '出三道由易到�
 const VERIFY_TEXT = {
   same: '已核对：另一位老师独立做了一遍，答案一致。',
   kept: '已复核：两位老师的答案不一样，请第三位重做后，确认这份讲解是对的。',
-  fixed: '第一次讲的答案有误，上面已经换成复核后的正确讲法。',
+  fixed: '第一次讲的答案有误，下面已经换成复核后的正确讲法。',
+  disputed: '复核认为下面这份讲解的答案有误，重讲没有成功。先看复核的结论，再点右上角的“重新讲一遍”。',
   unverified: '这道题没能核对答案，讲解请对照课本或老师的答案再看一眼。',
 };
 const PHASE_TEXT = {
@@ -197,8 +198,9 @@ export function createThread(ctx) {
       verify.hidden = false;
       verify.className = 'verify only-parent ' + st;
       const note = st === 'same' ? '' : String(v.note || '').trim();
-      verify.replaceChildren(icon(st === 'unverified' ? 'alert' : st === 'fixed' ? 'redo' : 'check', 17),
-        h('span', {}, VERIFY_TEXT[st] || '', note && st !== 'unverified' ? h('div', { className: 'muted', style: { marginTop: '2px', color: 'inherit', opacity: 0.85 }, text: note }) : null));
+      // the third teacher's reason is written for the parent and may hold formulas; a technical error message is not shown
+      verify.replaceChildren(icon(st === 'unverified' || st === 'disputed' ? 'alert' : st === 'fixed' ? 'redo' : 'check', 17),
+        h('span', {}, VERIFY_TEXT[st] || '', note && st !== 'unverified' ? inlineNode('div', note, 'verify-note') : null));
     }
 
     return { el: el2, status, alert, paintText, paintVerify };

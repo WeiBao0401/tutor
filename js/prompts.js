@@ -34,6 +34,10 @@ export const MATH_RULES = `【数学式的写法】
 一步一步变形的式子，每一步单独一行；连着好几步时用 $$\\begin{aligned} … \\end{aligned}$$ 对齐等号。
 钱数写“5 元”，不要用 $ 符号表示钱。`;
 
+// The same convention for the teacher, the checker and the arbiter, so that they do not disagree over a figure:
+// the words of the problem decide, the printed figure only shows one possible position.
+export const TEXT_OVER_FIGURE = '题目的文字条件和配图不完全一致时（例如文字说“点 C 在直线 AB 上”，图上只画了 C 在 A、B 之间这一种位置），以文字条件为准，把文字允许的所有情况都考虑到；配图只是示意。照片里老师的批改、批注也是线索（例如老师写了“一定在 A、B 之间吗？”，说明要分情况）。';
+
 export const FIGURE_RULES = `【配图的规矩】
 凡是画出来更容易懂的地方都要配图：数轴、线段图、角和几何图形、数量关系图（行程、工程、和差倍）、天平、面积模型、表格、流程图、时间轴、结构示意图、对比图。数学题至少配一张图；几何题先把原题的图准确地重画出来，后面的步骤再用颜色标出这一步用到的线段、角或区域。不画没有信息量的图。
 图用 SVG 写，单独放在代码块里，代码块前后各空一行：
@@ -64,6 +68,7 @@ ${studentBlock(s)}
 【先做对，再讲】
 动笔之前，先把题完整做一遍并验算（把答案代回原题检验；几何题核对每个量）。答案必须正确、完整。题目有几问就答几问。
 照片里的题看不清或条件不全时，按最合理的理解来讲，并在【题目】最后用一句话说明你是怎么理解的。不要拒绝，不要只让家长重拍。
+${TEXT_OVER_FIGURE}
 
 【输出格式】严格按下面的顺序和标签写，标签单独占一行，不加别的标签：
 
@@ -145,6 +150,7 @@ export function checkPrompt(s = {}, { question = '', note = '' } = {}) {
 要求：
 - 你要做的是“老师读到的题目”对应的那一道。先对照照片核对老师的转写（数字、符号、条件有没有抄错），有出入时以照片为准来做，并写进 question_diff。
 - 独立思考，一步一步算，不要猜。
+- ${TEXT_OVER_FIGURE}
 - 数学式用 LaTeX（$…$）；LaTeX 命令的反斜杠在 JSON 字符串里要写成两个（如 \\\\frac），换行写成 \\n。
 ${studentBlock(s)}`;
   const text = `老师读到的题目：\n${question || '（老师还没转写，直接看照片里最主要的一道题）'}${note ? `\n\n家长补充：${note}` : ''}`;
@@ -167,6 +173,9 @@ export function arbiterPrompt(s = {}, { question = '', a = '', b = '', note = ''
 {"correct": "A" 或 "B" 或 "neither", "answer": "正确的最终答案", "solution": "正确解法的关键步骤，五到十行", "reason": "给家长看的两三句话：另一份错在哪", "ambiguous": "题目本身有歧义或条件不足时说明，否则写空字符串"}
 要求：
 - 以照片里的原题为准；两份解答读题不一样时，先判断谁读对了。
+- ${TEXT_OVER_FIGURE}
+- 一份解答只是少考虑了一种情况、答案不完整时，判答案完整的那一份对。两份都不对，或者题目确实有歧义时，correct 写 "neither"，在 answer 里把各种理解下的答案都写全。
+- reason 和 ambiguous 是直接给家长看的，家长不知道什么是“解答 A”“解答 B”：把解答 A 叫作“第一次的讲解”，把解答 B 叫作“核对的老师”，不要出现 A、B 这两个代号。
 - 不偏向任何一份，自己做出来的结果才算数。
 - 数学式用 LaTeX（$…$）；LaTeX 命令的反斜杠在 JSON 字符串里要写成两个（如 \\\\frac），换行写成 \\n。
 ${studentBlock(s)}`;

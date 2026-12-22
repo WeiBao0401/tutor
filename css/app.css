@@ -269,6 +269,8 @@ h1, h2, h3, h4, p { margin: 0; }
 .verify.same, .verify.kept { background: var(--green-soft); color: #166534; }
 .verify.fixed { background: var(--amber-soft); color: #92400E; }
 .verify.unverified { background: var(--line2); color: var(--ink2); }
+.verify.disputed { background: var(--red-soft); color: #991B1B; }
+.verify-note { margin-top: 3px; opacity: 0.88; }
 .sect.parent { background: #FFFBF5; border-color: #F6DFC4; }
 .sect.parent .label { color: var(--accent-ink); }
 .sect.parent .rich { font-size: 15.5px; line-height: 1.7; }

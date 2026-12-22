@@ -2,7 +2,7 @@
 // 只放常量。不放 Key、中转站地址、本机路径、孩子的资料（web/ 是公开仓库）。
 // VERSION 和 sw.js 的 VERSION 必须一样（tests 检查），每次发版两处一起改，不然手机一直用旧文件。
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 export const APP_NAME = '桃桃学习助手';
 export const DB_NAME = 'tutor', DB_VERSION = 1;
 
@@ -26,7 +26,8 @@ export const TASKS = {
   // 两个答案是不是一回事（快）
   judge:    { model: 'claude-sonnet-5.6', think: 'low',    maxTokens: 3000,  timeoutMs: 60000,  fallback: 'gemini-4-hydrogen' },
   // 两家答案不一样时，第三家认真重做、裁定
-  arbiter:  { model: 'gpt-5.4',           think: 'max',    maxTokens: 30000, timeoutMs: 240000, fallback: 'claude-opus-5.6' },
+  // (think 'max' was tried on 2026-12-22: right, but 2 to 8 minutes per call; 'high' answers in about half a minute)
+  arbiter:  { model: 'gpt-5.4',           think: 'high',   maxTokens: 30000, timeoutMs: 150000, fallback: 'claude-opus-5.6' },
   // 读卷：一页卷子逐题读出来（题目、她的作答、老师的批改、位置框）
   read:     { model: 'gemini-4-hydrogen', think: 'medium', maxTokens: 30000, timeoutMs: 180000, fallback: 'claude-opus-5.6' },
   // 一道错题错在哪、为什么

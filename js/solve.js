@@ -106,7 +106,8 @@ export async function solveProblem({ ai, settings, images = [], note = '', onUpd
     } catch (e) {
       if (e && e.code === 'abort') throw e;
       state.text = before;
-      state.verify = { status: 'unverified', note: `复核认为答案应该是：${aj.answer || cj.answer}。${aj.reason || ''}（重讲没有成功，上面仍是第一次的讲解）`, checkAnswer: String(aj.answer || cj.answer) };
+      // the first explanation stays on the page, so the parent must be told plainly that it is not to be trusted
+      state.verify = { status: 'disputed', note: `复核后的答案：${aj.answer || cj.answer}。${aj.reason || ''}`, checkAnswer: String(aj.answer || cj.answer) };
     }
     return finish();
   } catch (e) {
