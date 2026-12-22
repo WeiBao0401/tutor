@@ -1,7 +1,8 @@
 // Work that outlives the screen that started it (an explanation streaming in, a paper being analysed).
 // A job keeps its latest state in memory; screens subscribe while they are shown. The work itself saves its results
 // to the store, so a screen that opens after the job finished just reads the store.
-//   createJobs() -> { start(id, run, initialState) -> job, get(id) -> job | null, watch(id, fn) -> unwatch, stop(id) }
+//   createJobs() -> { start(id, run, initialState) -> job, get(id) -> job | null, watch(id, fn) -> unwatch, stop(id),
+//                     busy() -> boolean  (something is still running) }
 //   run({ signal, update }) -> Promise      update(patch) merges into job.state and notifies watchers
 //   job = { id, state, running, error, result }
 export function createJobs() {
@@ -40,5 +41,6 @@ export function createJobs() {
       return () => job.listeners.delete(fn);
     },
     stop(id) { const job = map.get(id); if (job) job.stop(); },
+    busy: () => map.size > 0,   // a finished job leaves the map
   };
 }

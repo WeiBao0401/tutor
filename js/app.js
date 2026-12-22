@@ -92,6 +92,7 @@ async function boot() {
   };
   let current = null;
   const scrolls = new Map();
+  let applyUpdate = () => {};   // set at the end of boot: loads a waiting new version when nothing would be lost
 
   function parse() {
     const parts = (location.hash || '#/').replace(/^#\/?/, '').split('?')[0].split('/').filter(Boolean);
@@ -119,6 +120,7 @@ async function boot() {
     document.body.dataset.screen = r.name;
     Promise.resolve(screen.show(r.params)).catch(e => { console.error(e); toast('这一页没打开：' + (e.message || e)); })
       .then(() => requestAnimationFrame(() => window.scrollTo(0, scrolls.get(key) || 0)));
+    applyUpdate(true);   // moving to another screen is a safe moment
   }
   window.addEventListener('popstate', route);
   window.addEventListener('hashchange', route);
@@ -144,8 +146,43 @@ async function boot() {
     vv.addEventListener('scroll', lift);
   }
 
+  // New versions (done the same way as the other apps on this origin). The offline worker downloads a new version
+  // in the background and takes over at once, but the page that is open keeps running the old files until it is
+  // loaded again. An iPhone resumes a Home Screen app from memory instead of loading it, so both halves happen
+  // here: look for a new version each time the app comes back to the front, and load the page again once the new
+  // version is in place and nothing would be lost by it.
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    navigator.serviceWorker.register('sw.js').catch(e => console.warn('sw:', e));
+    const sw = navigator.serviceWorker;
+    // On the very first install the worker also "changes controller" once, when it takes this page over: that is
+    // not an update. Every change after the page is under a worker's control is.
+    let controlled = !!sw.controller;
+    let reg = null, updateReady = false, reloaded = false;
+    // the camera or the photo picker is open: its photo arrives just after the app is visible again
+    let picking = false;
+    const isFile = e => !!(e.target && e.target.matches && e.target.matches('input[type="file"]'));
+    document.addEventListener('click', e => { if (isFile(e)) picking = true; }, true);
+    for (const type of ['change', 'cancel']) document.addEventListener(type, e => { if (isFile(e)) picking = false; }, true);
+    // nothing running, nothing being typed, no photos on their way, and a screen that holds no unsaved work
+    const quiet = () => {
+      const a = document.activeElement;
+      const typing = !!a && /^(INPUT|TEXTAREA)$/.test(a.tagName);
+      return !ctx.jobs.busy() && !typing && !picking && !ctx.draft && ['home', 'profile'].includes(document.body.dataset.screen);
+    };
+    applyUpdate = moved => {
+      if (moved) picking = false;   // she is on another screen now: no picker is open (a cancelled one may not say so)
+      if (updateReady && !reloaded && quiet()) { reloaded = true; location.reload(); }
+    };
+    sw.addEventListener('controllerchange', () => {
+      if (!controlled) { controlled = true; return; }
+      updateReady = true;
+      applyUpdate();
+      if (!reloaded) toast('新版本下载好了，回到首页时自动换上。', 4000);
+    });
+    sw.register('sw.js').then(r => { reg = r; }).catch(e => console.warn('sw:', e));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      if (updateReady) applyUpdate(); else if (reg) reg.update().catch(() => {});
+    });
   }
   // dev hook for walkthroughs in the browser console
   globalThis.__tutor = { ctx, version: VERSION };
