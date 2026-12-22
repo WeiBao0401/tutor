@@ -6,6 +6,7 @@ import { topbar, section, notice, viewPhoto, menu, autoGrow, errText } from './u
 import { createRich, plainText, inlineNode } from './rich.js';
 import { parseTeach } from './solve.js';
 import { startTeach, startAsk, sendAsk, prepareShots } from './flows.js';
+import { createMic } from './ui-voice.js';
 
 const QUICK = ['换一种讲法', '再出一道同类题', '出三道由易到难的同类题', '把用到的知识点再讲一遍'];
 
@@ -29,6 +30,7 @@ export function createThread(ctx) {
   let ui = null;       // nodes of the current thread
   let shots = [];      // photos attached to the next follow-up
   let token = 0;       // guards async work after the screen moved on
+  let mic = null;      // 语音输入 for the follow-up box
 
   const child = () => ctx.settings().child || '孩子';
   const isProblem = () => thread && thread.kind === 'problem';
@@ -39,6 +41,7 @@ export function createThread(ctx) {
     if (unwatch) unwatch();
     unwatch = null;
     token++;
+    if (mic) { mic.dispose(); mic = null; }
   }
 
   async function show({ id }) {
@@ -120,7 +123,11 @@ export function createThread(ctx) {
         h('button', { type: 'button', className: 'thumb-x', attrs: { 'aria-label': '去掉' }, on: { click: () => { shots.splice(i, 1); refresh(); } } }, icon('close', 13)))));
     };
     ta.addEventListener('input', refresh);
-    sendBtn.addEventListener('click', () => { if (job()) ctx.jobs.stop(thread.id); else send(ta.value); });
+    if (mic) mic.dispose();
+    mic = createMic(ctx, { target: ta, above: '.composer' });
+    const myMic = mic;
+    // still dictating: finish, wait for the last words, then send
+    sendBtn.addEventListener('click', () => { if (job()) ctx.jobs.stop(thread.id); else myMic.settle().then(() => send(ta.value)); });
     const attach = async () => {
       const files = await pickImages({ multiple: true });
       if (!files.length) return;
@@ -131,7 +138,7 @@ export function createThread(ctx) {
     const composer = h('div', { className: 'composer' }, h('div', { className: 'composer-in' }, quick, thumbs,
       h('div', { className: 'compose-row' },
         h('button', { type: 'button', className: 'round-btn', attrs: { 'aria-label': '加照片' }, on: { click: attach } }, icon('image', 20)),
-        h('div', { className: 'compose-box' }, ta), sendBtn)));
+        h('div', { className: 'compose-box' }, ta), mic.el, sendBtn)));
 
     el.replaceChildren(bar, ui.top, ui.msgs, composer);
   }

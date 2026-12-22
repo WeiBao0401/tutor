@@ -325,6 +325,44 @@ h1, h2, h3, h4, p { margin: 0; }
 .compose-box { flex: 1; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 8px 14px; }
 .compose-box textarea { display: block; width: 100%; border: 0; outline: 0; resize: none; background: none; font-size: 16.5px; line-height: 1.45; height: 24px; max-height: 120px; padding: 0; }
 
+/* ---------------------------------------------------------------- 语音输入（ui-voice.js） */
+/* 话筒按钮：按住不选字、不弹菜单、不带着页面滚动；在听的时候外圈跟着音量（--lv，0～1）一张一缩 */
+.round-btn.mic {
+  position: relative; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  transition: background-color 0.15s, color 0.15s, box-shadow 0.12s linear;
+}
+.round-btn.mic > span { display: flex; pointer-events: none; }
+.round-btn.mic > .stop-i, .round-btn.mic.latched > .mic-i { display: none; }
+.round-btn.mic.latched > .stop-i { display: flex; }
+.round-btn.mic.on { background: var(--accent); color: #fff; box-shadow: 0 0 0 calc(3px + var(--lv, 0) * 9px) rgba(232, 89, 12, 0.2); }
+.round-btn.mic.on.cancel { background: var(--red); box-shadow: 0 0 0 6px rgba(220, 38, 38, 0.16); }
+.round-btn.mic.busy { color: var(--accent-ink); background: var(--accent-soft); }
+.round-btn.mic.busy::after {
+  content: ''; position: absolute; inset: 0; border-radius: 50%; border: 2.2px solid rgba(232, 89, 12, 0.2); border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+}
+/* 话筒上方的小条：在干什么、音量条、（点一下开始的那种）取消 */
+.voice-pill {
+  position: fixed; z-index: 70; display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 14px 0 13px; border-radius: 21px;
+  background: rgba(31, 41, 55, 0.95); color: #fff; font-size: 14.5px; line-height: 1; white-space: nowrap;
+  box-shadow: 0 6px 20px rgba(17, 24, 39, 0.24); pointer-events: none; -webkit-user-select: none; user-select: none;
+  animation: voice-in 0.14s ease-out;
+}
+@keyframes voice-in { from { opacity: 0; transform: translateY(6px); } }
+.voice-pill.cancel { background: var(--red); }
+.voice-meter { display: flex; align-items: center; gap: 3px; height: 24px; }
+.voice-meter i { display: block; width: 3px; height: 24px; border-radius: 2px; background: #fff; transform: scaleY(0.16); will-change: transform; }
+.voice-pill.wait .voice-meter i { opacity: 0.4; }
+.voice-cancel { pointer-events: auto; margin: 0 -6px 0 2px; height: 30px; padding: 0 12px; border-radius: 15px; background: rgba(255, 255, 255, 0.18); color: #fff; font-size: 13.5px; touch-action: manipulation; }
+.voice-cancel:active { background: rgba(255, 255, 255, 0.3); }
+/* 量位置用的参照点：固定在左上角，高度等于状态栏（刘海）的高度，看不见、不挡触摸 */
+.voice-origin { position: fixed; top: 0; left: 0; width: 0; height: var(--safe-t); visibility: hidden; pointer-events: none; }
+/* 输入框右下角带话筒（拍题的补充说明、设置里的“试说一句”） */
+.voice-field { position: relative; }
+.voice-field .textarea { padding-right: 60px; }
+.voice-field .round-btn.mic { position: absolute; right: 9px; bottom: 9px; }
+@media (prefers-reduced-motion: reduce) { .voice-pill { animation: none; } .round-btn.mic { transition: none; } }
+
 /* ---------------------------------------------------------------- progress (试卷分析、出卷、批改) */
 .steps { margin-top: 14px; }
 .step { display: flex; gap: 12px; align-items: flex-start; padding: 10px 2px; }

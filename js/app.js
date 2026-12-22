@@ -6,12 +6,13 @@
 //   #/quiz/<id>       练习卷（预览、打印、批改）
 //   #/profile         薄弱点档案
 //   #/settings        设置
-// ctx is what every screen gets: store, settings, ai, spend, jobs, images, go/back/toast.
+// ctx is what every screen gets: store, settings, ai, voice (语音输入), spend, jobs, images, go/back/toast.
 import { VERSION, DEFAULT_SETTINGS } from './config.js';
 import { openStore, newId } from './store.js';
 import { createAI } from './ai.js';
 import { createSpend } from './spend.js';
 import { createJobs } from './jobs.js';
+import { createVoice } from './voice.js';
 import { h, toast } from './dom.js';
 import { viewFigure } from './ui-common.js';
 import { createHome } from './ui-home.js';
@@ -45,6 +46,7 @@ async function boot() {
     jobs: createJobs(),
     toast,
     draft: null,     // photos picked on the home screen, on their way to #/snap or #/paper/new
+    focus: null,     // 'voice': the settings screen opens at the 语音输入 card (set by a microphone button that is not set up yet)
     settings: () => settings,
     async saveSettings(patch) {
       settings = { ...settings, ...patch };
@@ -85,6 +87,8 @@ async function boot() {
     },
     back() { if (history.length > 1) history.back(); else ctx.go('/', { replace: true }); },
   };
+
+  ctx.voice = createVoice(ctx);
 
   const screens = {
     home: createHome(ctx), snap: createSnap(ctx), thread: createThread(ctx), paper: createPaper(ctx),

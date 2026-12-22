@@ -59,6 +59,7 @@ const ICONS = {
   stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2.2" fill="currentColor" stroke="none"/>',
   down: '<path d="M12 4v11M7.5 11l4.5 4.5 4.5-4.5"/><path d="M5 20h14"/>',
   up: '<path d="M12 16V5M7.5 9L12 4.5 16.5 9"/><path d="M5 20h14"/>',
+  mic: '<rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/>',
   spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.7 2.3L22 18l-2.3.7L19 21l-.7-2.3L16 18l2.3-.7z"/>',
 };
 
@@ -126,6 +127,10 @@ export function pickImages({ multiple = false, capture = false } = {}) {
 }
 
 export function confirmBox(message, okText = '确定', cancelText = '取消') {
+  // The keyboard goes away first. While it is up the iPhone has the page pushed up inside the window, and a box in
+  // the middle of the page would be above the screen: a dimmed page with nothing to press.
+  const el = document.activeElement;
+  if (el && el !== document.body && typeof el.blur === 'function') el.blur();
   return new Promise(resolve => {
     const done = v => { box.remove(); resolve(v); };
     const box = h('div', { className: 'overlay modal' },

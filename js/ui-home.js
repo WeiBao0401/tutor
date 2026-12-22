@@ -4,6 +4,7 @@ import { h, put, icon, pickImages, dayLabel, toast } from './dom.js';
 import { autoGrow, notice } from './ui-common.js';
 import { prepareShots, sendAsk } from './flows.js';
 import { loadProfile, activeWeak } from './profile.js';
+import { createMic } from './ui-voice.js';
 
 const HINTS = ['期末复习怎么安排', '移项为什么要变号', '一般现在时怎么用', '地球公转和四季', '她总说“粗心”怎么办'];
 
@@ -13,6 +14,9 @@ export function createHome(ctx) {
   let sending = false;
   let attaching = false;        // photos picked for a question are being read in
   let askText = () => '';       // what is typed in the question box right now
+  let box = null;               // the question box on screen
+  let keepText = '';            // what it held when she left this screen: still there when she comes back
+  let mic = null;               // 语音输入
 
   function needSetup() {
     if (ctx.configured()) return false;
@@ -38,8 +42,13 @@ export function createHome(ctx) {
 
     // 问一问
     const ta = h('textarea', { rows: 2, placeholder: '问一个学习上的问题，哪一科都可以', attrs: { enterkeyhint: 'send', 'aria-label': '问一问' } });
+    ta.value = keepText;
+    box = ta;
     askText = () => ta.value;
-    const fit = autoGrow(ta, 160);
+    if (mic) mic.dispose();
+    mic = createMic(ctx, { target: ta, above: '.ask-box', steady: true });
+    const myMic = mic;
+    const fit = autoGrow(ta, 160, () => myMic.holding());   // while she dictates the box keeps its height: the microphone must not move
     const thumbs = h('div', { className: 'thumbs', hidden: true });
     const sendBtn = h('button', { type: 'button', className: 'round-btn go', disabled: true, attrs: { 'aria-label': '发送' } }, icon('send', 20));
     const refresh = () => {
@@ -57,6 +66,7 @@ export function createHome(ctx) {
       refresh();
     };
     const send = async () => {
+      await myMic.settle();   // still dictating: finish, and wait for the last words
       if (sending || (!ta.value.trim() && !askShots.length) || needSetup()) return;
       sending = true;
       refresh();
@@ -72,7 +82,7 @@ export function createHome(ctx) {
       h('div', { className: 'ask-row' },
         h('button', { type: 'button', className: 'round-btn', attrs: { 'aria-label': '加照片' }, on: { click: attach } }, icon('image', 20)),
         h('div', { className: 'ask-hints' }, ...HINTS.map(t => h('button', { type: 'button', text: t, on: { click: () => { ta.value = t; fit(); refresh(); ta.focus(); } } }))),
-        sendBtn));
+        mic.el, sendBtn));
 
     // 最近
     const items = [
@@ -147,7 +157,12 @@ export function createHome(ctx) {
   }
 
   // a question being written: typed words, photos attached or being read in, or on its way out.
-  // app.js asks before it loads a new version, so that none of it is lost.
-  const holding = () => sending || attaching || askShots.length > 0 || !!askText().trim();
-  return { el, show, holding };
+  // or being dictated. app.js asks before it loads a new version, so that none of it is lost.
+  const holding = () => sending || attaching || askShots.length > 0 || !!askText().trim() || !!(mic && mic.active());
+  function hide() {
+    if (box) keepText = box.value;
+    box = null;
+    if (mic) { mic.dispose(); mic = null; }
+  }
+  return { el, show, hide, holding };
 }

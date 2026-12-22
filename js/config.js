@@ -2,7 +2,7 @@
 // 只放常量。不放 Key、中转站地址、本机路径、孩子的资料（web/ 是公开仓库）。
 // VERSION 和 sw.js 的 VERSION 必须一样（tests 检查），每次发版两处一起改，不然手机一直用旧文件。
 
-export const VERSION = '0.1.4';
+export const VERSION = '0.2.0';
 export const APP_NAME = '桃桃学习助手';
 export const DB_NAME = 'tutor', DB_VERSION = 1;
 
@@ -41,10 +41,14 @@ export const TASKS = {
   // 批改做完的练习卷：先读她写的，再判
   gradeRead: { model: 'gemini-4-hydrogen', think: 'medium', maxTokens: 20000, timeoutMs: 180000, fallback: 'claude-opus-5.6' },
   grade:    { model: 'claude-opus-5.6',   think: 'high',   maxTokens: 16000, timeoutMs: 180000, fallback: 'gemini-4-hydrogen' },
+  // 语音输入的备用听写：豆包中途断了，把已经录到的整段录音逐字转成文字（voice.js）。平时用不到。
+  // 12-22 三段合成语音实测（tools/real-listen.mjs）：三个模型转写都对；flash 每次约 5 秒，hydrogen 4～34 秒，3.1-pro 7～10 秒
+  listen:   { model: 'gemini-3.8-flash',  think: 'low',    maxTokens: 4000,  timeoutMs: 45000,  fallback: 'gemini-3.1-pro' },
 };
 export const TASK_LABELS = {
   teach: '讲题', ask: '问一问', check: '独立核对', judge: '对答案', arbiter: '裁定', read: '读卷', diagnose: '诊断错题',
   report: '薄弱点报告', quiz: '出练习卷', verify: '核对练习卷', gradeRead: '读作答', grade: '批改练习卷', ping: '测试连接',
+  listen: '语音备用听写',
 };
 
 // Poe takes each vendor's own parameter names at the top level of the request body. Web search is always off:
@@ -91,6 +95,16 @@ export const CHECK = { hostMs: 12000, replyMs: 45000, modelsMs: 90000, slowHostM
 //   maxMs       最多放宽这么久：线路真断了也会结束
 export const UPLOAD = { freeBytes: 30000, bytesPerSec: 6000, maxMs: 240000 };
 
+// 语音输入（voice.js、ui-voice.js）。识别用豆包流式语音识别 2.0，费用在火山引擎那边按时长算，App 里不记。
+//   maxMs      一次最长说多久，到了自己收尾，已经出来的字留着，可以接着再说
+//   minMs      短于这个的录音不送去备用听写
+//   tailMs     松手以后再录这么久才收尾：话音常常还没落就松手了
+//   tapMs      按下不到这么久就松开算“点一下”：一直听到再点一下；更久算“按住说”：松开就结束
+//   cancelPx   按住时往上滑过这么远，松开是取消
+//   idleEndMs  点一下开始的那种，这么久没有新的字就自己结束，免得麦克风一直开着。
+//              太短会在她停下来想一想的时候把话掐断（10 秒在模拟 iPhone 上试过，偏短），所以放到 20 秒
+export const VOICE = { maxMs: 60000, minMs: 400, tailMs: 160, tapMs: 300, cancelPx: 56, idleEndMs: 20000, mockStepMs: 110 };
+
 export const RETRY_DELAYS = [1500, 3000];
 export const MAX_TOKENS_CAP = 48000;
 export const MOCK_DELAY_MS = [300, 700];
@@ -98,9 +112,10 @@ export const RECENT_CAP = 80;
 export const MOCK_STREAM_MS = 25;
 
 // What 设置 holds. poeUrl / poeKey are pasted on the phone and never leave it except in requests to the relay.
+// doubaoAppId / doubaoToken (语音输入) are pasted on the phone too and only ever go to 豆包's speech service.
 // child / grade / mathProgress / otherBooks go into every prompt so the answers fit her books and level.
 export const DEFAULT_SETTINGS = {
-  poeUrl: '', poeKey: '', taskModels: {}, mock: false,
+  poeUrl: '', poeKey: '', doubaoAppId: '', doubaoToken: '', taskModels: {}, mock: false,
   child: '桃桃', grade: '七年级上学期', mathProgress: '七上第六章“几何图形初步”，正在期末复习', otherBooks: '',
 };
 

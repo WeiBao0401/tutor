@@ -7,7 +7,7 @@
 //   notice(kind, text, action) -> div
 //   viewPhoto(dataURL), viewFigure(svg)
 //   menu(items) -> 底部弹出的菜单
-//   autoGrow(textarea, max)
+//   autoGrow(textarea, max, held)
 import { h, icon, overlay, pickImages, toast } from './dom.js';
 import { createRich, renderRich } from './rich.js';
 import { prepareShots } from './flows.js';
@@ -64,8 +64,34 @@ export function menu(items) {
   return close;
 }
 
-export function autoGrow(ta, max = 120) {
-  const fit = () => { ta.style.height = 'auto'; ta.style.height = Math.min(max, ta.scrollHeight) + 'px'; };
+export function autoGrow(ta, max = 120, held = null) {
+  // How tall the box wants to be is measured on a hidden twin, never on the box itself, and the box is only touched
+  // when its height really changes. The usual way (set the box to `height: auto`, read, set it back) resizes the box
+  // and moves what is under it for a moment, on every keystroke and every dictated word.
+  //   held()  true while something wants the box left exactly as it is (dictation on the home screen: ui-voice.js)
+  let twin = null;
+  let again = false;
+  const fit = () => {
+    if (held && held()) return;
+    const w = ta.isConnected ? ta.getBoundingClientRect().width : 0;
+    if (!w) {   // not on screen yet: once more when it is
+      if (!again) { again = true; requestAnimationFrame(() => { again = false; if (ta.isConnected && ta.getBoundingClientRect().width) fit(); }); }
+      return;
+    }
+    if (!twin) {
+      twin = ta.cloneNode(false);
+      for (const name of ['id', 'name', 'placeholder', 'aria-label', 'enterkeyhint']) twin.removeAttribute(name);
+      twin.setAttribute('aria-hidden', 'true');
+      twin.tabIndex = -1;
+      twin.readOnly = true;
+      twin.style.cssText = 'position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;height:auto';
+    }
+    if (twin.parentElement !== ta.parentElement) ta.parentElement.append(twin);
+    twin.style.width = w + 'px';
+    twin.value = ta.value;
+    const want = Math.min(max, twin.scrollHeight) + 'px';
+    if (ta.style.height !== want) ta.style.height = want;
+  };
   ta.addEventListener('input', fit);
   return fit;
 }

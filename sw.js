@@ -2,17 +2,18 @@
 // VERSION 和 js/config.js 的 VERSION 必须一样（tests/shell.test.mjs 检查），每次发版两处一起改，不然手机一直用旧文件。
 // 同一个源下还有别的 App，Cache Storage 是共用的：这里的缓存一律叫 "tutor-…"，也只删 "tutor-" 开头的旧缓存。
 // Poe、中转站的请求是别的源，直接走网络，这里不碰。照片和记录在 IndexedDB 里，也不经过这里。
-const VERSION = '0.1.4';
+const VERSION = '0.2.0';
 const CACHE = 'tutor-' + VERSION;
 // 要离线能用的全部文件。web/js、web/css、web/vendor 下新加文件要加进来（测试检查两个方向：列了的都存在，存在的都列了）。
 const SHELL = [
   './', 'index.html', 'print.html', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png',
   'css/app.css', 'css/print.css',
-  'js/ai.js', 'js/app.js', 'js/backup.js', 'js/catalog-data.js', 'js/catalog.js', 'js/config.js',
+  'js/ai.js', 'js/app.js', 'js/audio-session.js', 'js/backup.js', 'js/catalog-data.js', 'js/catalog.js', 'js/config.js',
   'js/dom.js', 'js/flows.js', 'js/image.js', 'js/jobs.js', 'js/mock-data.js', 'js/mock.js',
-  'js/paper.js', 'js/print-page.js', 'js/profile.js', 'js/prompts.js', 'js/quiz.js', 'js/rich.js',
+  'js/paper.js', 'js/pcm-tap-worklet.js', 'js/print-page.js', 'js/profile.js', 'js/prompts.js', 'js/quiz.js', 'js/rich.js',
   'js/sheet.js', 'js/solve.js', 'js/spend.js', 'js/store.js', 'js/ui-common.js', 'js/ui-home.js',
-  'js/ui-paper.js', 'js/ui-profile.js', 'js/ui-quiz.js', 'js/ui-settings.js', 'js/ui-snap.js', 'js/ui-thread.js',
+  'js/ui-paper.js', 'js/ui-profile.js', 'js/ui-quiz.js', 'js/ui-settings.js', 'js/ui-snap.js', 'js/ui-thread.js', 'js/ui-voice.js',
+  'js/voice-stream.js', 'js/voice.js',
   'vendor/katex/katex.min.css', 'vendor/katex/katex.min.js',
   'vendor/katex/fonts/KaTeX_AMS-Regular.woff2', 'vendor/katex/fonts/KaTeX_Caligraphic-Bold.woff2', 'vendor/katex/fonts/KaTeX_Caligraphic-Regular.woff2',
   'vendor/katex/fonts/KaTeX_Fraktur-Bold.woff2', 'vendor/katex/fonts/KaTeX_Fraktur-Regular.woff2', 'vendor/katex/fonts/KaTeX_Main-Bold.woff2',

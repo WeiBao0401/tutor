@@ -1,13 +1,20 @@
-// 设置：连接 AI（中转站地址 + Poe Key）、孩子的情况、本月用量、模拟模式、备份。
+// 设置：连接 AI（中转站地址 + Poe Key）、语音输入（豆包语音的 APP ID + Access Token）、孩子的情况、本月用量、模拟模式、备份。
 import { TASK_LABELS, CHECK } from './config.js';
 import { h, icon, toast, confirmBox } from './dom.js';
 import { topbar, notice, errText } from './ui-common.js';
 import { exportAll, importAll, shareFile } from './backup.js';
+import { createMic } from './ui-voice.js';
 
 export function createSettings(ctx) {
   const el = h('div', { className: 'screen settings' });
+  let tryMic = null;   // the microphone of “试说一句”
+
+  function hide() {
+    if (tryMic) { tryMic.dispose(); tryMic = null; }
+  }
 
   function show() {
+    hide();
     const s = ctx.settings();
     const field = (label, input, hint) => h('div', { className: 'field' }, h('label', { className: 'field-label', text: label }), input, hint ? h('div', { className: 'field-hint', text: hint }) : null);
 
@@ -90,6 +97,41 @@ export function createSettings(ctx) {
       testBtn.textContent = '保存并测试连接';
     });
 
+    // ---- 语音输入：豆包流式语音识别 2.0。凭据改了就存；测试只连一次，不录音；下面可以直接说一句试试
+    const plain = { autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', autocomplete: 'off' };
+    const squeeze = v => String(v || '').replace(/\s+/g, '');
+    const appId = h('input', { className: 'input', value: s.doubaoAppId || '', placeholder: '一串数字', attrs: { ...plain, inputmode: 'numeric', 'aria-label': '豆包 APP ID' } });
+    const token = h('input', { className: 'input', type: 'password', value: s.doubaoToken || '', placeholder: 'Access Token', attrs: { ...plain, 'aria-label': '豆包 Access Token' } });
+    const saveVoice = () => ctx.saveSettings({ doubaoAppId: squeeze(appId.value), doubaoToken: squeeze(token.value) });
+    appId.addEventListener('change', saveVoice);
+    token.addEventListener('change', saveVoice);
+    const voiceResult = h('div', { style: { marginTop: '12px' }, hidden: true });
+    const voiceBtn = h('button', { type: 'button', className: 'btn block', text: '保存并测试语音' });
+    voiceBtn.addEventListener('click', async () => {
+      await saveVoice();
+      voiceBtn.disabled = true;
+      voiceBtn.textContent = '正在测试…';
+      let r;
+      try { r = await ctx.voice.test(); } catch (e) { r = { ok: false, message: '测试没跑完：' + errText(e) }; }
+      voiceResult.replaceChildren(r.mock ? notice('ok', '模拟模式下不联网。关掉模拟模式再测。')
+        : r.ok ? notice('ok', `豆包语音连上了（${sec(r.ms)}）。在下面按住话筒说一句试试。`) : notice('err', r.message || '没连上。'));
+      voiceResult.hidden = false;
+      voiceBtn.disabled = false;
+      voiceBtn.textContent = '保存并测试语音';
+    });
+    const tryBox = h('textarea', { className: 'textarea', rows: 2, placeholder: '按住右边的话筒说一句，字会边说边出来', attrs: { 'aria-label': '试说一句' } });
+    tryMic = createMic(ctx, { target: tryBox });
+    const vi = ctx.voice.info();
+    const lastVoice = vi && !vi.mock && vi.openMs != null
+      ? `上一次：连上豆包 ${sec(vi.openMs)}` + (vi.firstMs != null ? `，第一个字 ${sec(vi.firstMs)}` : '') + (vi.finalMs != null ? `，说完到定稿 ${sec(vi.finalMs)}` : '') + (vi.backup ? '（走了备用听写）' : '') + '。'
+      : '';
+    const voiceGroup = h('div', { className: 'set-group' }, h('div', { className: 'set-title', text: '语音输入（豆包语音识别）' }),
+      h('div', { className: 'card' },
+        field('APP ID', appId, '火山引擎控制台“豆包流式语音识别模型 2.0”的 APP ID 和 Access Token，和另外两个学习 App 里填的是同一套。新版控制台只有 API Key 的，填在 Access Token 里，APP ID 空着。'),
+        field('Access Token', token, '只存在这台手机上，不进备份文件。费用在火山引擎那边按说话时长算，1 小时约 1 元。'),
+        h('div', { className: 'field' }, voiceBtn), voiceResult,
+        field('试说一句', h('div', { className: 'voice-field' }, tryBox, tryMic.el), '按住话筒说，松开结束，往上滑是取消；也可以点一下开始，说完再点一下。话筒在首页的“问一问”、讲解下面的“接着问”和拍题的补充说明里都有。' + (lastVoice ? ' ' + lastVoice : ''))));
+
     // ---- 孩子的情况（改了就存）
     const bind = (name, node) => { node.addEventListener('change', async () => { await ctx.saveSettings({ [name]: node.value.trim() }); toast('已保存'); }); return node; };
     const child = bind('child', h('input', { className: 'input', value: s.child || '', attrs: { 'aria-label': '称呼' } }));
@@ -148,6 +190,7 @@ export function createSettings(ctx) {
           field('中转站地址', url, '和“Wei 的词典”用的是同一个地址。直连填 https://api.poe.com/v1（国内要开 VPN）。'),
           field('Poe Key', key, '只存在这台手机上，不会上传到别处。'),
           h('div', { className: 'field' }, testBtn), result)),
+      voiceGroup,
       h('div', { className: 'set-group' }, h('div', { className: 'set-title', text: '孩子的情况（讲解会按这里的进度来）' }),
         h('div', { className: 'card' },
           field('称呼', child), field('年级和学期', grade),
@@ -167,7 +210,12 @@ export function createSettings(ctx) {
             h('button', { type: 'button', className: 'btn quiet', on: { click: () => fileInput.click() } }, icon('down', 18), '从备份导入')),
           fileInput)),
       h('div', { className: 'version', text: `桃桃学习助手 ${ctx.version}` }));
+    // sent here by a microphone button that is not set up yet: open at the 语音输入 card
+    if (ctx.focus === 'voice') {
+      ctx.focus = null;
+      setTimeout(() => { try { voiceGroup.scrollIntoView({ block: 'start', behavior: 'smooth' }); } catch (e) { /* stays at the top */ } }, 80);
+    }
   }
 
-  return { el, show };
+  return { el, show, hide };
 }

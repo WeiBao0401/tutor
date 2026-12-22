@@ -1,5 +1,5 @@
 // 备份：所有记录只在这台手机上，删掉主屏幕图标就没了。导出成一个文件存到“文件”或发给自己；换手机、重装后再导入。
-// 连接信息（中转站地址、Poe Key）不进备份文件：那是钥匙，文件可能被转发。
+// 连接信息（中转站地址、Poe Key、豆包语音的 APP ID 和 Access Token）不进备份文件：那是钥匙，文件可能被转发。
 //   exportAll(ctx) -> Promise<{ blob, name, counts }>
 //   importAll(ctx, file) -> Promise<counts>      按 id 合并，同 id 的以备份里的为准
 //   shareFile(blob, name) -> Promise<'shared' | 'downloaded' | 'cancelled' | 'blocked'>
@@ -7,13 +7,14 @@ import { STORES } from './store.js';
 import { dateText } from './dom.js';
 
 const KV_KEYS = ['settings', 'profile', 'spend'];
+export const SECRETS = ['poeKey', 'poeUrl', 'doubaoAppId', 'doubaoToken'];   // stay on this phone
 const DATA_STORES = STORES.filter(s => s !== 'kv');
 
 export async function exportAll(ctx) {
   const out = { app: 'taotao-tutor', version: ctx.version, at: Date.now(), kv: {} };
   for (const k of KV_KEYS) {
     let v = await ctx.store.kv.get(k).catch(() => null);
-    if (k === 'settings' && v) { v = { ...v }; delete v.poeKey; delete v.poeUrl; }
+    if (k === 'settings' && v) { v = { ...v }; for (const secret of SECRETS) delete v[secret]; }
     if (v !== null && v !== undefined) out.kv[k] = v;
   }
   const counts = {};
@@ -38,7 +39,8 @@ export async function importAll(ctx, file) {
   if (kv.spend) await ctx.store.kv.set('spend', kv.spend);
   if (kv.settings) {   // keep this phone's connection, take the rest
     const cur = ctx.settings();
-    await ctx.saveSettings({ ...kv.settings, poeUrl: cur.poeUrl, poeKey: cur.poeKey });
+    const mine = Object.fromEntries(SECRETS.map(k => [k, cur[k] || '']));
+    await ctx.saveSettings({ ...kv.settings, ...mine });
   }
   return counts;
 }
