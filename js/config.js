@@ -2,7 +2,7 @@
 // 只放常量。不放 Key、中转站地址、本机路径、孩子的资料（web/ 是公开仓库）。
 // VERSION 和 sw.js 的 VERSION 必须一样（tests 检查），每次发版两处一起改，不然手机一直用旧文件。
 
-export const VERSION = '0.1.1';
+export const VERSION = '0.1.2';
 export const APP_NAME = '桃桃学习助手';
 export const DB_NAME = 'tutor', DB_VERSION = 1;
 
@@ -44,7 +44,7 @@ export const TASKS = {
 };
 export const TASK_LABELS = {
   teach: '讲题', ask: '问一问', check: '独立核对', judge: '对答案', arbiter: '裁定', read: '读卷', diagnose: '诊断错题',
-  report: '薄弱点报告', quiz: '出练习卷', verify: '核对练习卷', gradeRead: '读作答', grade: '批改练习卷',
+  report: '薄弱点报告', quiz: '出练习卷', verify: '核对练习卷', gradeRead: '读作答', grade: '批改练习卷', ping: '测试连接',
 };
 
 // Poe takes each vendor's own parameter names at the top level of the request body. Web search is always off:
@@ -72,6 +72,24 @@ export const PRICES_USD = {
   'gemini-3.8-flash': [0.76, 3.79], 'gpt-5.4': [2.27, 13.64], 'gpt-5.4-pro': [27.27, 163.64],
 };
 export const FALLBACK_PRICE_USD = [5, 25];
+
+// 设置里的“保存并测试连接”分两步，每步有自己的时限，没过的那一步说得出原因（ai.js check）。
+//   hostMs    第 1 步：这个网络到不到得了中转站，任何回应都算到了
+//   replyMs   第 2 步：经中转站让模型回一个字，地址里的暗号、Key、Poe 一次验完
+//   modelsMs  测完以后在后台拉模型列表，只用来提醒“有任务要用的模型在 Poe 上找不到了”，不算在测试里。
+//             列表有 546 KB（压缩后 103 KB）：2026-12-22 之前它是测试的第一步、限时 15 秒，丢包的网络上光下载就超时，
+//             测试误报“没连上”
+//   slowHostMs / slowReplyMs  通了但超过这个时间，提醒“这个网络到中转站比较慢”
+//   speedSlowMs  模型列表（线路上约 100 KB）下载超过这个时间，算这条线路慢（每秒不到 17 KB）
+//   maxTokens Poe 上的 Claude 会把一部分 max_tokens 花在看不见的思考上，给少了回答是空的
+export const CHECK = { hostMs: 12000, replyMs: 45000, modelsMs: 90000, slowHostMs: 2500, slowReplyMs: 15000, speedSlowMs: 6000, maxTokens: 300 };
+
+// 照片要先传完，模型才开始答。慢线路上一张 400 KB 的照片光上传就要一分钟，所以“等回答”的时限按请求的大小放宽，
+// 免得把“还在上传”当成“模型没反应”（ai.js uploadAllowanceMs）。
+//   freeBytes   小于这个大小的请求（只有文字）不放宽，和原来一样
+//   bytesPerSec 丢包的手机网络大概有的上传速度；请求每多这么多字节，多等 1 秒
+//   maxMs       最多放宽这么久：线路真断了也会结束
+export const UPLOAD = { freeBytes: 30000, bytesPerSec: 6000, maxMs: 240000 };
 
 export const RETRY_DELAYS = [1500, 3000];
 export const MAX_TOKENS_CAP = 48000;

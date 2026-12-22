@@ -21,8 +21,15 @@
 //         一个字都没收到：429、5xx、网络错隔 1.5 秒再试一次，超时不在同一个模型上再等，然后换备用模型试一次。
 //         取消（signal）抛 AIError('abort')，err.text 是已经收到的字。
 //         超时按“多久没收到新数据”算（TASKS.chat.timeoutMs），不是总时长。浏览器读不了流就退回一次性拿全文。
-//     ping({ signal }) -> Promise<{ ok, ms, count, missing, code, message }>   GET {poeUrl}/models，不花积分。
-//         只能说明地址通不通（Key 对不对要等第一次真请求）；missing 是任务要用、但列表里没有的模型
+//     check({ signal, onStep }) -> Promise<{ ok, code, message, host, hostMs, replyMs, ms, slow, usd, mock }>
+//         “设置”里的“保存并测试连接”，两步，各有时限（config.js CHECK），没过的那一步在 message 里说清原因和怎么办：
+//           host   GET https://<域名>/（no-cors）：这个网络到不到得了中转站，任何回应都算到了
+//           reply  经中转站让模型回一个字（“对答案”用的那个模型）：地址里的暗号、Key、Poe 一次验完，不到 0.1 美分
+//         onStep({ step: 'host' | 'reply', state: 'start' | 'ok' | 'fail', ms, host }) 给界面画进度；
+//         slow：通了但慢（CHECK.slowHostMs / slowReplyMs）。不抛错。
+//     models({ signal }) -> Promise<{ ok, count, missing, code, ms }>   GET {poeUrl}/models，不花积分。missing 是任务要用、
+//         但列表里没有的模型。列表有 546 KB（压缩后约 100 KB），所以不放在 check 里，测完以后另拉；拉不下来只是
+//         ok: false，不抛错。ms 是下载用了多久，“设置”拿它当这条线路的网速参考
 //     recent() -> [{ at, task, model, ms, ok, code, usd, message? }]   最近 50 次请求（每次 HTTP 一行，重试也算），只在内存，
 //         不记提示词和回答。message 只在 Poe 回了错误状态（Key、积分、模型、403 等）时有，是 AIError 的原文
 //     noteCall({ task, model, ms, ok, code, message }) -> row    别的模块（voice.js 的豆包语音）往“最近的请求”里记一行
@@ -36,6 +43,7 @@
 //   sseLines() -> { push(chunk) -> [data], end() -> [data] }   按行切 SSE：只要 data: 行的内容（含 '[DONE]'），半行留到下一块
 //   readEvent(data) -> { done, delta, finish, usage, error }  一行 data 的意思（纯函数，测试用）
 //   estimateUsage(body, text) -> usage   流断在中途、没拿到最后一包的用量时，往多了估（照样记账）
+//   uploadAllowanceMs(bytes) -> ms       请求很大（带照片）时，等回答的时限放宽多少（config.js UPLOAD）
 //   mockPieces(text) -> [string]          模拟流式时切成的小段（不切开 \frac 这类命令和【练习】）
 //   modelFor(task, settings) -> string    这个任务现在用哪个模型
 //   relayHost(url) -> string              地址里的域名，不带暗号，可以显示在“设置”
@@ -55,7 +63,7 @@
 //   chat 的模拟：先等 300 到 900 毫秒（像在想），再按 mock.js mockChat 的回答每 40 毫秒流出一小段；
 //   mockFail = 'partial' 时流到一半就断，返回 partial: true（看“没说完”的界面用）。
 // err.message 是给“设置”看的技术说明，可以提 Key、积分、模型名；孩子看的一律走 kid-errors.js（按 err.code）。
-import { TASKS, paramsFor, POE_DIRECT_URL, RETRY_DELAYS, MAX_TOKENS_CAP, MOCK_DELAY_MS, RECENT_CAP, MOCK_STREAM_MS } from './config.js';
+import { TASKS, paramsFor, POE_DIRECT_URL, RETRY_DELAYS, MAX_TOKENS_CAP, MOCK_DELAY_MS, RECENT_CAP, MOCK_STREAM_MS, CHECK, UPLOAD } from './config.js';
 import { costUSD } from './spend.js';
 import { mockAnswer, mockText, mockChat } from './mock.js';
 
@@ -65,7 +73,6 @@ export class AIError extends Error {
 class Retryable extends Error {}   // 429, 5xx, network, timeout: worth the same request again
 
 const sleepMs = ms => new Promise(r => setTimeout(r, ms));
-const PING_TIMEOUT_MS = 15000;
 const DEFAULT_TASK = { model: '', think: 'medium', maxTokens: 4000, timeoutMs: 60000, fallback: '' };
 // fallback would not help: the address, key, points or network are wrong for every model alike
 const NO_FALLBACK = new Set(['nokey', 'badkey', 'badrelay', 'billing', 'budget-day', 'offline', 'network', 'abort']);
@@ -251,6 +258,14 @@ const ABORT = () => new AIError('已取消', 'abort');
 // Streams need a readable fetch body and TextDecoder (Safari 10.3+); without them chat asks for the whole reply at once
 const defaultStream = () => typeof globalThis.ReadableStream === 'function' && typeof globalThis.TextDecoder === 'function';
 
+// How much longer to wait for an answer because the request itself is big (photos): the upload has to finish before
+// the model can start, and on a slow line that is most of the wait. 0 for text-only requests.
+export function uploadAllowanceMs(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n < UPLOAD.freeBytes) return 0;
+  return Math.min(UPLOAD.maxMs, Math.round((n / UPLOAD.bytesPerSec) * 1000));
+}
+
 // A stream that broke before its last chunk has no usage, but Poe still charged for it. Rough count, on the high side
 // so the daily cap stays honest: a token per 2 characters of the request, one per character of Chinese reply, and
 // what the model may have spent on hidden reasoning is not counted.
@@ -311,7 +326,9 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
     const row = note({ at: stamp(t0), task, model, ms: 0, ok: false, code: '', usd: 0 });
     const ctrl = new AbortController();
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+    const payload = JSON.stringify(body);
+    const limit = timeoutMs + uploadAllowanceMs(payload.length);   // photos take time to upload on a slow line
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, limit);
     const onAbort = () => ctrl.abort();
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     let res, data;
@@ -319,7 +336,7 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
       res = await doFetch(c.url + '/chat/completions', {
         method: 'POST',
         headers: { 'Authorization': 'Bearer ' + c.key, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: payload,
         signal: ctrl.signal,
       });
       data = await res.json().catch(() => null);
@@ -327,7 +344,7 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
       row.ms = Math.round(now() - t0);
       if (signal && signal.aborted) { row.code = 'abort'; throw ABORT(); }
       row.code = timedOut ? 'timeout' : 'network';
-      throw new Retryable(row.code);
+      throw Object.assign(new Retryable(row.code), { waited: limit });
     } finally {
       clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
@@ -381,7 +398,7 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
     const m = last.message, who = c.relay ? '中转站' : 'Poe';
     if (m === '429') return new AIError('Poe 限流了（429，请求太频繁），稍等一会儿再试。', 'ratelimit');
     if (m.startsWith('5xx:')) return new AIError(`Poe 或中转站出错（${m.slice(4)}），稍后再试。`, 'server');
-    if (m === 'timeout') return new AIError(`模型“${model}”超过 ${Math.round(timeoutMs / 1000)} 秒没回答，网络可能太慢。`, 'timeout');
+    if (m === 'timeout') return new AIError(`模型“${model}”超过 ${Math.round((last.waited || timeoutMs) / 1000)} 秒没回答，网络可能太慢。`, 'timeout');
     return new AIError(c.relay ? '连不上中转站：网络不通，或者中转站地址不对。' : `连不上 ${who}：在国内直连 api.poe.com 要开 VPN，或者改填中转站地址。`, 'network');
   }
 
@@ -469,7 +486,9 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
     let timedOut = false, reader = null, timer = null;
     const kill = () => { ctrl.abort(); if (reader) reader.cancel().catch(() => {}); };
     // the clock restarts with every piece of data: a reply that keeps coming may take as long as it needs
-    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs); };
+    const arm = (ms = timeoutMs) => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; kill(); }, ms); };
+    const payload = JSON.stringify(body);
+    const firstLimit = timeoutMs + uploadAllowanceMs(payload.length);   // until the answer starts: the upload comes first
     const onAbort = () => kill();
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     const st = { text: '', finish: '', usage: null, done: false, error: null, broken: false };
@@ -484,19 +503,19 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
     const show = before => { if (st.text !== before) emit(st.text); };
     let res;
     try {
-      arm();
+      arm(firstLimit);
       try {
         res = await doFetch(c.url + '/chat/completions', {
           method: 'POST',
           headers: { 'Authorization': 'Bearer ' + c.key, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
+          body: payload,
           signal: ctrl.signal,
         });
       } catch (e) {
         row.ms = Math.round(now() - t0);
         if (signal && signal.aborted) { row.code = 'abort'; throw ABORT(); }
         row.code = timedOut ? 'timeout' : 'network';
-        throw new Retryable(row.code);
+        throw Object.assign(new Retryable(row.code), { waited: firstLimit });
       }
       if (!res.ok) {
         const data = await res.json().catch(() => null);
@@ -686,21 +705,109 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
     return { text, model, usage: null, usd: 0, ms: row.ms, partial, truncated: false, fallback: false, mock: true };
   }
 
-  // “设置”“测一下连接”: GET {poeUrl}/models. Free; says whether the address answers, not whether the key is right.
-  async function ping({ signal } = {}) {
+  // Does this network get to that host at all? Any HTTP answer counts and the response is not read: the relay
+  // answers its root with a bare 404 and no CORS header, which a normal request would report as a failure (no-cors).
+  async function reach(url, timeoutMs, signal) {
     const t0 = now();
-    const s = (getSettings && getSettings()) || {};
-    const fail = (code, message, extra = {}) => ({ ok: false, ms: Math.round(now() - t0), count: 0, missing: [], code, message, ...extra });
-    if (s.mock) {
-      await sleep(300);
-      return { ok: true, ms: Math.round(now() - t0), count: Object.keys(TASKS).length, missing: [], code: '', message: '模拟模式', mock: true };
-    }
-    let c;
-    try { c = connection(s, { needKey: false }); } catch (e) { return fail(e.code, e.message); }
-    if (!online()) return fail('offline', '手机没连网。');
     const ctrl = new AbortController();
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, PING_TIMEOUT_MS);
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+    const onAbort = () => ctrl.abort();
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      await doFetch(url, { method: 'GET', mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
+      return { ok: true, ms: Math.round(now() - t0), code: '' };
+    } catch (e) {
+      return { ok: false, ms: Math.round(now() - t0), code: signal && signal.aborted ? 'abort' : timedOut ? 'timeout' : 'network' };
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  // why the one-word question did not come back, in words for the parent
+  function replyFailure(e, { c, who, replySec }) {
+    if (e instanceof AIError) return { code: e.code, message: e.message };   // key, points, model, 403: already plain
+    const m = String((e && e.message) || '');
+    if (m === 'timeout') {
+      return { code: 'timeout', message: `${who} 连上了，但等了 ${replySec} 秒 Poe 还没回答：这个网络到中转站太慢，或者 Poe 暂时有问题。换个网络或过一会儿再测。` };
+    }
+    if (m === '429') return { code: 'ratelimit', message: 'Poe 限流了（429，请求太频繁），稍等一会儿再测。' };
+    if (m.startsWith('5xx:')) return { code: 'server', message: `Poe 或中转站出错（${m.slice(4)}），稍后再测。` };
+    // A browser reports the relay's bare 404 for a wrong secret as a failed request (it carries no CORS header), so
+    // after the host itself answered, a request that fails at once is almost always the secret.
+    return c.relay
+      ? { code: 'badrelay', message: `${who} 连上了，但它不认这个地址：多半是地址没粘贴完整（域名后面那一长串不对）。把中转站地址重新完整粘贴一遍。地址没错的话，就是网络刚好断了一下，再测一次。` }
+      : { code: 'network', message: 'api.poe.com 连上了，但请求中途断了，再测一次。' };
+  }
+
+  // “设置”“保存并测试连接”. Two small steps, each with its own time limit, so a failure says where it happened and
+  // what to do. Never throws. The model list is not part of it (see models()).
+  async function check({ signal, onStep } = {}) {
+    const t0 = now();
+    const s = (getSettings && getSettings()) || {};
+    const base = { ok: false, code: '', message: '', host: '', hostMs: 0, replyMs: 0, ms: 0, slow: false, usd: 0, mock: false };
+    const done = extra => ({ ...base, ...extra, ms: Math.round(now() - t0) });
+    const tell = (step, state, extra = {}) => { try { if (onStep) onStep({ step, state, ...extra }); } catch (e) { /* the screen's own slip */ } };
+    if (s.mock) {
+      await sleep(300);
+      return done({ ok: true, mock: true, message: '模拟模式' });
+    }
+    let c;
+    try { c = connection(s); } catch (e) { return done({ code: e.code, message: e.message }); }
+    if (!online()) return done({ code: 'offline', message: '手机没连网。' });
+    const origin = new URL(c.url);
+    const host = origin.host;
+    const who = c.relay ? `中转站 ${host}` : 'api.poe.com';
+
+    // 1. the network path
+    const hostLimit = Number(timeouts.checkHost) || CHECK.hostMs;
+    tell('host', 'start', { host });
+    const h = await reach(origin.origin + '/', hostLimit, signal);
+    if (h.code === 'abort') return done({ code: 'abort', message: '已取消', host });
+    if (!h.ok) {
+      tell('host', 'fail', { ms: h.ms, host });
+      const message = h.code === 'timeout'
+        ? `手机连不上${who}：${Math.round(hostLimit / 1000)} 秒没有任何回应。现在这个网络到不了它，换个网络再测（关掉 Wi-Fi 用流量，或者换一个 Wi-Fi）。`
+        : c.relay ? `连不上${who}：地址里的域名可能写错了，或者现在的网络拦住了它。先核对地址，再换个网络测。`
+          : '连不上 api.poe.com：国内直连要开 VPN，或者改填中转站地址。';
+      return done({ code: h.code, message, host, hostMs: h.ms });
+    }
+    tell('host', 'ok', { ms: h.ms, host });
+
+    // 2. the address (its secret), the key and Poe, with one real question that costs next to nothing
+    const model = modelFor('judge', s);
+    const replyLimit = Number(timeouts.checkReply) || CHECK.replyMs;
+    const body = { model, max_tokens: CHECK.maxTokens, messages: [{ role: 'user', content: '只回复一个字：好' }], ...paramsFor(model, 'low') };
+    const acc = { usd: 0 };
+    const t1 = now();
+    tell('reply', 'start', { host });
+    try {
+      await callOnce(c, { task: 'ping', model, body, timeoutMs: replyLimit, signal, acc });
+    } catch (e) {
+      const ms = Math.round(now() - t1);
+      if (e instanceof AIError && e.code === 'abort') return done({ code: 'abort', message: '已取消', host, hostMs: h.ms });
+      tell('reply', 'fail', { ms, host });
+      return done({ ...replyFailure(e, { c, who, replySec: Math.round(replyLimit / 1000) }), host, hostMs: h.ms, replyMs: ms, usd: acc.usd });
+    }
+    const ms = Math.round(now() - t1);
+    tell('reply', 'ok', { ms, host });
+    return done({ ok: true, host, hostMs: h.ms, replyMs: ms, usd: acc.usd, slow: h.ms > CHECK.slowHostMs || ms > CHECK.slowReplyMs });
+  }
+
+  // Poe's model list, only to warn when a model a task needs has gone. 546 KB (103 KB gzipped): fetched after the
+  // test with a long limit. Never throws; a list that does not arrive is just ok: false.
+  async function models({ signal } = {}) {
+    const t0 = now();
+    const s = (getSettings && getSettings()) || {};
+    const fail = code => ({ ok: false, count: 0, missing: [], code, ms: Math.round(now() - t0) });
+    if (s.mock) return { ok: true, count: Object.keys(TASKS).length, missing: [], code: '', ms: 0, mock: true };
+    let c;
+    try { c = connection(s, { needKey: false }); } catch (e) { return fail(e.code); }
+    if (!online()) return fail('offline');
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, Number(timeouts.models) || CHECK.modelsMs);
     const onAbort = () => ctrl.abort();
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     let res, data;
@@ -708,19 +815,17 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
       res = await doFetch(c.url + '/models', { method: 'GET', headers: c.key ? { 'Authorization': 'Bearer ' + c.key } : {}, signal: ctrl.signal });
       data = await res.json().catch(() => null);
     } catch (e) {
-      if (signal && signal.aborted) return fail('abort', '已取消');
-      return timedOut ? fail('timeout', `超过 ${PING_TIMEOUT_MS / 1000} 秒没回`)
-        : fail('network', c.relay ? '连不上中转站：网络不通，或者中转站地址不对。' : '连不上 api.poe.com：国内直连要开 VPN。');
+      return fail(signal && signal.aborted ? 'abort' : timedOut ? 'timeout' : 'network');
     } finally {
       clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
     }
-    note({ at: stamp(t0), task: 'ping', model: '', ms: Math.round(now() - t0), ok: res.ok, code: res.ok ? '' : String(res.status), usd: 0 });
-    if (!res.ok) { const e = httpError(res.status, data, '', c); return fail(e.code, e.message, { status: res.status }); }
+    note({ at: stamp(t0), task: 'models', model: '', ms: Math.round(now() - t0), ok: res.ok, code: res.ok ? '' : String(res.status), usd: 0 });
+    if (!res.ok) return fail(String(res.status));
     const list = data && Array.isArray(data.data) ? data.data.map(m => m && m.id).filter(Boolean) : [];
+    if (!list.length) return fail('empty');
     const wanted = [...new Set(Object.keys(TASKS).map(t => modelFor(t, s)))];
-    const missing = list.length ? wanted.filter(m => !list.includes(m)) : [];
-    return { ok: true, ms: Math.round(now() - t0), count: list.length, missing, code: '', message: '' };
+    return { ok: true, count: list.length, missing: wanted.filter(m => !list.includes(m)), code: '', ms: Math.round(now() - t0) };
   }
 
   // voice.js logs its Doubao calls here, so the parent area sees why a recording went to Poe instead
@@ -730,5 +835,5 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
     return { ...row };
   }
 
-  return { ask, chat, ping, noteCall, recent: () => log.map(x => ({ ...x })) };
+  return { ask, chat, check, models, noteCall, recent: () => log.map(x => ({ ...x })) };
 }

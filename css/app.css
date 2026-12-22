@@ -111,6 +111,18 @@ h1, h2, h3, h4, p { margin: 0; }
 .notice.ok { background: var(--green-soft); color: #166534; border: 1px solid #BBF7D0; }
 .notice.info { background: var(--blue-soft); color: #1E40AF; border: 1px solid #BFDBFE; }
 .notice-body { flex: 1; min-width: 0; }
+.notice + .notice { margin-top: 8px; }
+/* 设置里“测试连接”的两步：等着、正在测（秒数在走）、通过、没通过 */
+.steps { display: grid; gap: 8px; margin: 0 2px 12px; font-size: 14.5px; line-height: 1.45; }
+.step { display: flex; align-items: center; gap: 8px; color: var(--ink3); }
+.step-mark { width: 18px; height: 18px; flex: none; display: grid; place-items: center; }
+.step-mark:empty::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
+.step-mark .spin { width: 16px; height: 16px; }
+.step-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.step-time { flex: none; font-variant-numeric: tabular-nums; }
+.step.run { color: var(--ink); }
+.step.ok { color: var(--green); }
+.step.fail { color: #991B1B; }
 .notice .btn { margin-top: 8px; }
 
 .toast {

@@ -1,5 +1,5 @@
 // 设置：连接 AI（中转站地址 + Poe Key）、孩子的情况、本月用量、模拟模式、备份。
-import { TASK_LABELS } from './config.js';
+import { TASK_LABELS, CHECK } from './config.js';
 import { h, icon, toast, confirmBox } from './dom.js';
 import { topbar, notice, errText } from './ui-common.js';
 import { exportAll, importAll, shareFile } from './backup.js';
@@ -16,24 +16,76 @@ export function createSettings(ctx) {
     const key = h('input', { className: 'input', type: 'password', value: s.poeKey || '', placeholder: 'Poe 的 API Key', attrs: { autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Poe Key' } });
     const result = h('div', { style: { marginTop: '12px' }, hidden: true });
     const testBtn = h('button', { type: 'button', className: 'btn block', text: '保存并测试连接' });
+    const sec = ms => (ms / 1000).toFixed(1) + ' 秒';
+    // One line per step of the test: waiting, running (seconds count up, so a slow network still looks alive),
+    // passed or failed, with how long it took.
+    const stepRow = name => {
+      const mark = h('span', { className: 'step-mark' });
+      const label = h('span', { className: 'step-name', text: name });
+      const time = h('span', { className: 'step-time' });
+      const row = h('div', { className: 'step' }, mark, label, time);
+      let timer = null;
+      const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
+      const set = (state, ms) => {
+        stop();
+        row.className = 'step ' + state;
+        mark.replaceChildren(...(state === 'run' ? [h('span', { className: 'spin' })] : state === 'ok' ? [icon('check', 16)] : state === 'fail' ? [icon('alert', 16)] : []));
+        if (state === 'run') {
+          const t0 = Date.now();
+          time.textContent = '';
+          timer = setInterval(() => { time.textContent = Math.round((Date.now() - t0) / 1000) + ' 秒…'; }, 1000);
+        } else time.textContent = ms != null ? sec(ms) : '';
+      };
+      return { row, label, set, stop };
+    };
     testBtn.addEventListener('click', async () => {
       await ctx.saveSettings({ poeUrl: url.value.trim(), poeKey: key.value.trim() });
       testBtn.disabled = true;
       testBtn.textContent = '正在测试…';
-      result.hidden = true;
+      const rows = { host: stepRow('连中转站'), reply: stepRow('让 Poe 回一个字（验地址和 Key）') };
+      const steps = h('div', { className: 'steps' }, rows.host.row, rows.reply.row);
+      result.replaceChildren(steps);
+      result.hidden = false;
       let node;
       try {
-        const p = await ctx.ai.ping();
-        if (!p.ok) node = notice('err', '没连上：' + (p.message || p.code));
-        else if (p.mock) node = notice('ok', '模拟模式下不联网。关掉模拟模式再测。');
+        const p = await ctx.ai.check({
+          onStep({ step, state, ms, host }) {
+            const r = rows[step];
+            if (!r) return;
+            if (step === 'host' && host) r.label.textContent = '连中转站 ' + host;
+            r.set(state === 'start' ? 'run' : state, ms);
+          },
+        });
+        if (p.mock) { steps.hidden = true; node = notice('ok', '模拟模式下不联网。关掉模拟模式再测。'); }
+        else if (p.ok) node = notice('ok', '连接正常，可以用了。');   // how fast the line is comes right after, from the model list
         else {
-          // the address answers; one tiny real question shows whether the key works too
-          const r = await ctx.ai.chat({ task: 'judge', model: 'claude-haiku-5.5', fallback: '', think: 'low', messages: [{ role: 'user', content: '只回复一个字：好' }] });
-          node = notice('ok', `连接正常，可以用了（${((p.ms + r.ms) / 1000).toFixed(1)} 秒）。` + (p.missing && p.missing.length ? ` 注意：Poe 上找不到这些模型：${p.missing.join('、')}。` : ''));
+          if (!p.host) steps.hidden = true;   // nothing was sent: the address or the key is missing or malformed
+          node = notice('err', p.message || p.code || '没连上。');
         }
-      } catch (e) { node = notice('err', '地址通了，但请求没成功：' + errText(e)); }
-      result.replaceChildren(node);
-      result.hidden = false;
+        // The model list (about 100 KB on the wire) is asked for after the test: it warns when a model has gone
+        // from Poe, and how long it takes to arrive is a rough measure of this network's speed to the relay.
+        if (p.ok && !p.mock) {
+          const speed = h('div', { className: 'field-hint dots', text: '正在测网速' });
+          const after = () => (result.contains(speed) ? speed : null);
+          ctx.ai.models().then(m => {
+            const at = after();
+            if (!at) return;   // the screen was redrawn or the test was run again
+            const extra = [];
+            if (m.ok && m.missing.length) extra.push(notice('warn', `Poe 上找不到这些模型：${m.missing.join('、')}。用到它们的功能会自动换备用模型。`));
+            if (m.ok && m.ms > CHECK.speedSlowMs) {
+              extra.push(notice('warn', `这个网络到中转站比较慢：下载 100 KB 用了 ${sec(m.ms)}。拍照上传要多等一会儿，换成 Wi-Fi 或信号好的地方会快很多。`));
+            } else if (m.ok) {
+              extra.push(h('div', { className: 'field-hint', text: `网速参考：下载 100 KB 用了 ${sec(m.ms)}。` }));
+            } else if (m.code === 'timeout') {
+              extra.push(notice('warn', `这个网络到中转站很慢：100 KB 下载了 ${Math.round(CHECK.modelsMs / 1000)} 秒还没完。问问题能用，拍照上传会很久，建议换个网络。`));
+            }
+            at.replaceWith(...extra);
+          }).catch(() => { const at = after(); if (at) at.remove(); });
+          queueMicrotask(() => { if (result.contains(node)) result.append(speed); });
+        }
+      } catch (e) { node = notice('err', '测试没跑完：' + errText(e)); }
+      rows.host.stop(); rows.reply.stop();
+      result.append(node);
       testBtn.disabled = false;
       testBtn.textContent = '保存并测试连接';
     });
