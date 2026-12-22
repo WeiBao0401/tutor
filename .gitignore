@@ -1,0 +1,7 @@
+.DS_Store
+# 这个仓库是公开的：Key、中转站地址、孩子的数据、作业和试卷照片一律不进来
+.env
+*.env
+*.key
+private/
+tools/

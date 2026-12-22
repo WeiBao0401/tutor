@@ -1,0 +1,30 @@
+{
+  "name": "桃桃学习助手",
+  "short_name": "桃桃学习助手",
+  "description": "家长辅导用：拍题讲题、试卷分析、针对性练习卷",
+  "id": "/tutor/",
+  "start_url": "/tutor/",
+  "scope": "/tutor/",
+  "display": "standalone",
+  "background_color": "#F7F5F0",
+  "theme_color": "#F7F5F0",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "icon-180.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

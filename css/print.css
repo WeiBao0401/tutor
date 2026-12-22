@@ -1,0 +1,7 @@
+/* 打印：只打印练习卷（#print-root，sheet.js 放进去的），App 的界面不打印。卷子自己的样式在 sheet.js 的 SHEET_CSS。 */
+#print-root { display: none; }
+@media print {
+  html, body { background: #fff !important; }
+  #main, #toast, .overlay, .sheet-menu, .composer { display: none !important; }
+  #print-root { display: block; }
+}
