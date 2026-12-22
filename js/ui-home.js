@@ -11,6 +11,8 @@ export function createHome(ctx) {
   const el = h('div', { className: 'screen home' });
   let askShots = [];
   let sending = false;
+  let attaching = false;        // photos picked for a question are being read in
+  let askText = () => '';       // what is typed in the question box right now
 
   function needSetup() {
     if (ctx.configured()) return false;
@@ -36,6 +38,7 @@ export function createHome(ctx) {
 
     // 问一问
     const ta = h('textarea', { rows: 2, placeholder: '问一个学习上的问题，哪一科都可以', attrs: { enterkeyhint: 'send', 'aria-label': '问一问' } });
+    askText = () => ta.value;
     const fit = autoGrow(ta, 160);
     const thumbs = h('div', { className: 'thumbs', hidden: true });
     const sendBtn = h('button', { type: 'button', className: 'round-btn go', disabled: true, attrs: { 'aria-label': '发送' } }, icon('send', 20));
@@ -49,7 +52,8 @@ export function createHome(ctx) {
     const attach = async () => {
       const files = await pickImages({ multiple: true });
       if (!files.length) return;
-      try { askShots.push(...(await prepareShots(files.slice(0, 3 - askShots.length)))); } catch (e) { toast((e && e.message) || '照片没读出来'); }
+      attaching = true;
+      try { askShots.push(...(await prepareShots(files.slice(0, 3 - askShots.length)))); } catch (e) { toast((e && e.message) || '照片没读出来'); } finally { attaching = false; }
       refresh();
     };
     const send = async () => {
@@ -142,5 +146,8 @@ export function createHome(ctx) {
       iconBox, h('span', { className: 'row-main' }, h('div', { className: 'row-title', text: title }), subEl), h('span', { className: 'row-chev' }, icon('chev', 18)));
   }
 
-  return { el, show };
+  // a question being written: typed words, photos attached or being read in, or on its way out.
+  // app.js asks before it loads a new version, so that none of it is lost.
+  const holding = () => sending || attaching || askShots.length > 0 || !!askText().trim();
+  return { el, show, holding };
 }

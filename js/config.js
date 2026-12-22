@@ -2,7 +2,7 @@
 // 只放常量。不放 Key、中转站地址、本机路径、孩子的资料（web/ 是公开仓库）。
 // VERSION 和 sw.js 的 VERSION 必须一样（tests 检查），每次发版两处一起改，不然手机一直用旧文件。
 
-export const VERSION = '0.1.3';
+export const VERSION = '0.1.4';
 export const APP_NAME = '桃桃学习助手';
 export const DB_NAME = 'tutor', DB_VERSION = 1;
 

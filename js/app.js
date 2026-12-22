@@ -162,11 +162,15 @@ async function boot() {
     const isFile = e => !!(e.target && e.target.matches && e.target.matches('input[type="file"]'));
     document.addEventListener('click', e => { if (isFile(e)) picking = true; }, true);
     for (const type of ['change', 'cancel']) document.addEventListener(type, e => { if (isFile(e)) picking = false; }, true);
-    // nothing running, nothing being typed, no photos on their way, and a screen that holds no unsaved work
+    // nothing running, nothing being typed, no photos on their way, no dialog open, and a screen that holds no
+    // unsaved work (the home screen says so itself: a question half written counts)
     const quiet = () => {
       const a = document.activeElement;
       const typing = !!a && /^(INPUT|TEXTAREA)$/.test(a.tagName);
-      return !ctx.jobs.busy() && !typing && !picking && !ctx.draft && ['home', 'profile'].includes(document.body.dataset.screen);
+      const screen = current && current.screen;
+      const holding = !!(screen && screen.holding && screen.holding());
+      return !ctx.jobs.busy() && !typing && !picking && !ctx.draft && !holding && !document.querySelector('.overlay')
+        && ['home', 'profile'].includes(document.body.dataset.screen);
     };
     applyUpdate = moved => {
       if (moved) picking = false;   // she is on another screen now: no picker is open (a cancelled one may not say so)
@@ -176,7 +180,7 @@ async function boot() {
       if (!controlled) { controlled = true; return; }
       updateReady = true;
       applyUpdate();
-      if (!reloaded) toast('新版本下载好了，回到首页时自动换上。', 4000);
+      if (!reloaded) toast('新版本下载好了，回到首页、手上没事时自动换上。', 4000);
     });
     sw.register('sw.js').then(r => { reg = r; }).catch(e => console.warn('sw:', e));
     document.addEventListener('visibilitychange', () => {
