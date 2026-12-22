@@ -2,7 +2,7 @@
 // 只放常量。不放 Key、中转站地址、本机路径、孩子的资料（web/ 是公开仓库）。
 // VERSION 和 sw.js 的 VERSION 必须一样（tests 检查），每次发版两处一起改，不然手机一直用旧文件。
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.2.1';
 export const APP_NAME = '桃桃学习助手';
 export const DB_NAME = 'tutor', DB_VERSION = 1;
 
@@ -106,6 +106,12 @@ export const UPLOAD = { freeBytes: 30000, bytesPerSec: 6000, maxMs: 240000 };
 export const VOICE = { maxMs: 60000, minMs: 400, tailMs: 160, tapMs: 300, cancelPx: 56, idleEndMs: 20000, mockStepMs: 110 };
 
 export const RETRY_DELAYS = [1500, 3000];
+// Streamed answers (讲题、问一问). Through the relay a healthy line shows the reply's first bytes within 2 seconds and
+// then never goes quiet for more than about 3, thinking included (measured 12-22). So silence means the line, not the model:
+//   connectMs     no response at all for this long: the phone cannot reach the relay right now. Try again at once on a
+//                 new connection, connectTries in all, then say so (40 seconds, where it used to be 4 minutes)
+//   quietMs       the reply began and then nothing new for this long: the line dropped
+export const STREAM = { connectMs: 20000, quietMs: 45000, connectTries: 2 };
 export const MAX_TOKENS_CAP = 48000;
 export const MOCK_DELAY_MS = [300, 700];
 export const RECENT_CAP = 80;

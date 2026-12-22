@@ -63,7 +63,7 @@
 //   chat 的模拟：先等 300 到 900 毫秒（像在想），再按 mock.js mockChat 的回答每 40 毫秒流出一小段；
 //   mockFail = 'partial' 时流到一半就断，返回 partial: true（看“没说完”的界面用）。
 // err.message 是给“设置”看的技术说明，可以提 Key、积分、模型名；孩子看的一律走 kid-errors.js（按 err.code）。
-import { TASKS, paramsFor, POE_DIRECT_URL, RETRY_DELAYS, MAX_TOKENS_CAP, MOCK_DELAY_MS, RECENT_CAP, MOCK_STREAM_MS, CHECK, UPLOAD } from './config.js';
+import { TASKS, paramsFor, POE_DIRECT_URL, RETRY_DELAYS, MAX_TOKENS_CAP, MOCK_DELAY_MS, RECENT_CAP, MOCK_STREAM_MS, CHECK, UPLOAD, STREAM } from './config.js';
 import { costUSD } from './spend.js';
 import { mockAnswer, mockText, mockChat } from './mock.js';
 
@@ -394,8 +394,11 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
   }
 
   // the last Retryable of a request that kept failing -> the AIError the parent area and kid-errors.js read
-  function retryError(last, { model, timeoutMs }, c) {
+  function retryError(last, { model, timeoutMs, tries = 1 }, c) {
     const m = last.message, who = c.relay ? '中转站' : 'Poe';
+    if (m === 'noconnect') {
+      return new AIError(`${who} ${Math.max(1, Math.round((last.waited || timeoutMs) / 1000))} 秒没有任何回应${tries > 1 ? `（连了 ${tries} 次）` : ''}：手机现在这个网络到不了它，或者非常慢。换个网络再试：流量和 Wi-Fi 互相换一下。`, 'network');
+    }
     if (m === '429') return new AIError('Poe 限流了（429，请求太频繁），稍等一会儿再试。', 'ratelimit');
     if (m.startsWith('5xx:')) return new AIError(`Poe 或中转站出错（${m.slice(4)}），稍后再试。`, 'server');
     if (m === 'timeout') return new AIError(`模型“${model}”超过 ${Math.round((last.waited || timeoutMs) / 1000)} 秒没回答，网络可能太慢。`, 'timeout');
@@ -479,7 +482,9 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
   // One streaming request. Returns { text, finish, usage, complete, truncated } where complete means the stream said it
   // was finished ([DONE] or a finish_reason); text arrived but no end = the connection broke or went quiet too long.
   // Throws Retryable / AIError like callOnce when it failed before any text.
-  async function streamOnce(c, { task, model, body, timeoutMs, signal, acc, emit }) {
+  //   connectMs  how long to wait for any response at all (plus the time a big upload needs); timeoutMs from then on is
+  //              how long the reply may stay quiet
+  async function streamOnce(c, { task, model, body, timeoutMs, connectMs = timeoutMs, signal, acc, emit }) {
     const t0 = now();
     const row = note({ at: stamp(t0), task, model, ms: 0, ok: false, code: '', usd: 0 });
     const ctrl = new AbortController();
@@ -488,7 +493,7 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
     // the clock restarts with every piece of data: a reply that keeps coming may take as long as it needs
     const arm = (ms = timeoutMs) => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; kill(); }, ms); };
     const payload = JSON.stringify(body);
-    const firstLimit = timeoutMs + uploadAllowanceMs(payload.length);   // until the answer starts: the upload comes first
+    const firstLimit = connectMs + uploadAllowanceMs(payload.length);   // until the relay answers: the upload comes first
     const onAbort = () => kill();
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     const st = { text: '', finish: '', usage: null, done: false, error: null, broken: false };
@@ -514,7 +519,7 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
       } catch (e) {
         row.ms = Math.round(now() - t0);
         if (signal && signal.aborted) { row.code = 'abort'; throw ABORT(); }
-        row.code = timedOut ? 'timeout' : 'network';
+        row.code = timedOut ? 'noconnect' : 'network';
         throw Object.assign(new Retryable(row.code), { waited: firstLimit });
       }
       if (!res.ok) {
@@ -625,14 +630,16 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
   // on hidden reasoning) is asked again once with double max_tokens.
   async function chatModel(c, model, { task, spec, system, messages, signal, acc, emit, think }) {
     let maxTokens = spec.maxTokens || DEFAULT_TASK.maxTokens;
-    const timeoutMs = Number(timeouts[task]) || spec.timeoutMs || DEFAULT_TASK.timeoutMs;
-    let retries = 0, empties = 0;
+    const taskMs = Number(timeouts[task]) || spec.timeoutMs || DEFAULT_TASK.timeoutMs;
+    const connectMs = Math.min(taskMs, Number(timeouts.connect) || STREAM.connectMs);
+    const timeoutMs = Math.min(taskMs, Number(timeouts.quiet) || STREAM.quietMs);
+    let retries = 0, empties = 0, silent = 0;
     for (;;) {
       if (signal && signal.aborted) throw ABORT();
       if (!budgetAllows()) throw new AIError('今天的花费到了设的上限。', 'budget-day');
       const body = chatBody(model, { system, messages, maxTokens, stream: canStream, think: think || spec.think });
       try {
-        const r = await streamOnce(c, { task, model, body, timeoutMs, signal, acc, emit });
+        const r = await streamOnce(c, { task, model, body, timeoutMs, connectMs, signal, acc, emit });
         if (r.text) return { ...r, model };
         if (++empties > 1) {
           throw new AIError(`模型“${model}”两次都没有说话${r.truncated ? `（max_tokens ${maxTokens} 都用在了思考上）` : ''}。`, r.truncated ? 'truncated' : 'incomplete');
@@ -641,6 +648,10 @@ export function createAI({ getSettings, budget = null, fetchImpl, sleep = sleepM
       } catch (e) {
         if (!(e instanceof Retryable)) throw e;
         if (e.message === 'network' && !online()) throw new AIError('手机没连网。', 'offline');
+        if (e.message === 'noconnect') {   // the relay never answered: once more straight away, on a new connection
+          if (++silent >= STREAM.connectTries) throw retryError(e, { model, timeoutMs, tries: silent }, c);
+          continue;
+        }
         if (e.message === 'timeout' || ++retries > 1) throw retryError(e, { model, timeoutMs }, c);
         await sleep(RETRY_DELAYS[0]);
       }
