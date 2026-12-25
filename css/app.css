@@ -145,9 +145,10 @@ h1, h2, h3, h4, p { margin: 0; }
 .modal-card { width: min(100%, 360px); background: var(--card); border-radius: 18px; padding: 20px 18px 16px; }
 .modal-text { font-size: 16px; line-height: 1.6; margin-bottom: 16px; white-space: pre-line; }
 .sheet-menu { position: fixed; left: 0; right: 0; bottom: 0; z-index: 81; background: var(--card); border-radius: 18px 18px 0 0; padding: 8px 12px calc(12px + var(--safe-b)); }
-.sheet-menu button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 0 10px; font-size: 16.5px; border-radius: 12px; }
-.sheet-menu button:active { background: var(--line2); }
-.sheet-menu button.danger { color: var(--red); }
+/* the rows of a menu; the export sheet has its own controls (segments, a switch, buttons) and must not get these */
+.sheet-menu:not(.export-sheet) button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 0 10px; font-size: 16.5px; border-radius: 12px; }
+.sheet-menu:not(.export-sheet) button:active { background: var(--line2); }
+.sheet-menu:not(.export-sheet) button.danger { color: var(--red); }
 /* 导出 PDF 的面板：进度，做好以后是每一页的小图和分享按钮 */
 .export-sheet { padding: 18px 16px calc(16px + var(--safe-b)); max-height: 84vh; overflow-y: auto; }
 .export-title { font-size: 17px; font-weight: 650; margin-bottom: 6px; }

@@ -2,7 +2,7 @@
 // VERSION 和 js/config.js 的 VERSION 必须一样（tests/shell.test.mjs 检查），每次发版两处一起改，不然手机一直用旧文件。
 // 同一个源下还有别的 App，Cache Storage 是共用的：这里的缓存一律叫 "tutor-…"，也只删 "tutor-" 开头的旧缓存。
 // Poe、中转站的请求是别的源，直接走网络，这里不碰。照片和记录在 IndexedDB 里，也不经过这里。
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const CACHE = 'tutor-' + VERSION;
 // 要离线能用的全部文件。web/js、web/css、web/vendor 下新加文件要加进来（测试检查两个方向：列了的都存在，存在的都列了）。
 const SHELL = [
