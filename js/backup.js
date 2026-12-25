@@ -3,6 +3,7 @@
 //   exportAll(ctx) -> Promise<{ blob, name, counts }>
 //   importAll(ctx, file) -> Promise<counts>      按 id 合并，同 id 的以备份里的为准
 //   shareFile(blob, name) -> Promise<'shared' | 'downloaded' | 'cancelled' | 'blocked'>
+//   canShareFiles() -> boolean                   有系统分享面板、能把文件交给它（iPhone 上有；从面板里也能打印）
 import { STORES } from './store.js';
 import { dateText } from './dom.js';
 
@@ -43,6 +44,10 @@ export async function importAll(ctx, file) {
     await ctx.saveSettings({ ...kv.settings, ...mine });
   }
   return counts;
+}
+
+export function canShareFiles() {
+  try { return !!(navigator.share && navigator.canShare && navigator.canShare({ files: [new File(['%PDF'], 'a.pdf', { type: 'application/pdf' })] })); } catch (e) { return false; }
 }
 
 export async function shareFile(blob, name, type = blob.type) {

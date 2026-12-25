@@ -5,7 +5,7 @@ import { newPaper, startPaper, newQuiz, newProblemThread, cropDataURL, dataURLTo
 import { tally } from './paper.js';
 import { sectionById } from './catalog.js';
 import { thumb } from './image.js';
-import { exportPaperPdf } from './paper-pdf.js';
+import { exportPaperPdf, missedOf } from './paper-pdf.js';
 import { shareFile } from './backup.js';
 
 const sectionName = id => { const s = sectionById(id); return s ? `${s.id} ${s.title}` : id ? String(id) : ''; };
@@ -290,14 +290,18 @@ export function createPaper(ctx) {
 
   // 导出 PDF：先在手机上把报告排成 A4 页面、做成文件（几秒到十几秒），做好以后再点一下才打开系统的分享面板。
   // iPhone 只在点按的那一下里允许打开分享面板，所以不能做完自动弹出来。
+  // 导出 PDF：先选版式和要不要错题详解，再生成；生成好了再点一次才分享（iPhone 的分享面板只能在点按的那一下里打开）
   function exportSheet() {
     if (closeExport) return;
-    const ctrl = new AbortController();
-    const key = paper.id + ':' + (paper.updatedAt || 0);
-    const body = h('div', {});
+    let runCtrl = null;
+    const opts = { format: 'phone', details: true };
+    const missed = missedOf(paper).length;
+    const keyOf = () => [paper.id, paper.updatedAt || 0, opts.format, opts.details && missed ? 1 : 0].join(':');
+    const optBox = h('div', {});
+    const body = h('div', { style: { marginTop: '14px' } });
     const back = h('div', { className: 'overlay modal' });
-    const sheet = h('div', { className: 'sheet-menu export-sheet' }, h('div', { className: 'export-title', text: '导出 PDF' }), body);
-    const close = () => { ctrl.abort(); back.remove(); sheet.remove(); closeExport = null; };
+    const sheet = h('div', { className: 'sheet-menu export-sheet' }, h('div', { className: 'export-title', text: '导出 PDF' }), optBox, body);
+    const close = () => { if (runCtrl) runCtrl.abort(); back.remove(); sheet.remove(); closeExport = null; };
     back.addEventListener('click', close);
     closeExport = close;
     document.body.append(back, sheet);
@@ -308,6 +312,23 @@ export function createPaper(ctx) {
       document.body.append(v);
     };
     const sizeText = n => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+
+    const change = patch => {
+      Object.assign(opts, patch);
+      ctx.store.kv.set('pdfOpts', { ...opts }).catch(() => {});
+      if (runCtrl) runCtrl.abort();
+      drawOpts();
+      show();
+    };
+    const drawOpts = () => {
+      const seg = (v, text) => h('button', { type: 'button', className: opts.format === v ? 'on' : '', text, attrs: { 'aria-pressed': String(opts.format === v) }, on: { click: () => { if (opts.format !== v) change({ format: v }); } } });
+      const sw = h('button', { type: 'button', className: 'switch' + (opts.details ? ' on' : ''), attrs: { role: 'switch', 'aria-checked': String(opts.details), 'aria-label': '包含错题详解' }, on: { click: () => change({ details: !opts.details }) } });
+      put(optBox,
+        h('div', { className: 'seg', attrs: { 'aria-label': '版式' } }, seg('phone', '手机上看'), seg('a4', 'A4 打印')),
+        h('div', { className: 'muted small', style: { margin: '6px 2px 0' }, text: opts.format === 'phone' ? '页面和手机屏幕一样宽，发到微信里直接看，字不用放大。' : 'A4 纸的版面，适合打印出来。' }),
+        missed ? h('div', { className: 'switch-row', style: { marginTop: '14px' } },
+          h('div', { className: 'switch-main' }, h('div', { text: '包含错题详解' }), h('div', { className: 'muted small', text: `${missed} 道没做对的题：卷面照片、错在哪、正确做法。关掉就只有总评、薄弱点和建议。` })), sw) : null);
+    };
 
     const showDone = () => {
       const made = pdf.made;
@@ -321,34 +342,50 @@ export function createPaper(ctx) {
         shareBtn.disabled = false;
       } } }, icon('share', 20), '分享或保存 PDF');
       put(body,
-        h('div', { className: 'muted small', text: `${made.pages.length} 页 · ${sizeText(made.bytes)} · 点小图可以放大看` }),
+        h('div', { className: 'muted small', text: `已生成：${made.pages.length} 页 · ${sizeText(made.bytes)} · 点小图可以放大看` }),
         h('div', { className: 'pdf-pages' }, ...pdf.urls.map((u, i) => h('button', { type: 'button', attrs: { 'aria-label': `第 ${i + 1} 页` }, on: { click: () => viewPage(u) } }, h('img', { src: u, alt: '' })))),
         h('div', { style: { marginTop: '14px' } }, shareBtn),
         h('div', { className: 'muted small center', style: { marginTop: '8px' }, text: '可以发到微信，也可以存到“文件”或打印。' }));
     };
 
     const run = async () => {
+      const mine = runCtrl = new AbortController();
+      const key = keyOf();
       const line = h('span', { text: '正在排版…' });
       const fill = h('i', { style: { width: '4%' } });
       put(body, h('div', { className: 'status-line' }, h('span', { className: 'spin' }), line), h('div', { className: 'bar' }, fill),
         h('div', { className: 'muted small', style: { marginTop: '10px' }, text: '在手机上生成，不上传。请先别离开这一页。' }));
       try {
-        const made = await exportPaperPdf(ctx, paper, { signal: ctrl.signal, onProgress: p => {
+        const made = await exportPaperPdf(ctx, paper, { format: opts.format, details: opts.details, signal: mine.signal, onProgress: p => {
           if (p.step !== 'pages') return;
           line.textContent = `正在生成第 ${p.page} / ${p.pages} 页…`;
           fill.style.width = Math.round(4 + 96 * (p.page - 1) / p.pages) + '%';
         } });
-        if (ctrl.signal.aborted) return;
+        if (mine.signal.aborted) return;
         dropPdf();
         pdf = { key, made, urls: made.pages.map(pg => URL.createObjectURL(pg.blob)) };
         showDone();
       } catch (e) {
-        if (ctrl.signal.aborted || (e && e.code === 'abort')) return;
+        if (mine.signal.aborted || (e && e.code === 'abort')) return;
         console.warn('export pdf', e);
         put(body, notice('err', 'PDF 没生成出来：' + errText(e), h('button', { type: 'button', className: 'btn small', text: '再试一次', on: { click: run } })));
       }
     };
-    if (pdf && pdf.key === key) showDone(); else run();
+    const show = () => {
+      if (pdf && pdf.key === keyOf()) { showDone(); return; }
+      put(body, h('button', { type: 'button', className: 'btn block', on: { click: run } }, icon('paper', 20), '生成 PDF'));
+    };
+
+    drawOpts();
+    show();
+    // the choices made last time
+    ctx.store.kv.get('pdfOpts').then(o => {
+      if (!o || runCtrl || !closeExport) return;
+      opts.format = o.format === 'a4' ? 'a4' : 'phone';
+      opts.details = o.details !== false;
+      drawOpts();
+      show();
+    }).catch(() => {});
   }
 
   function more() {

@@ -2,13 +2,16 @@
 //   buildSheet(quiz, { part: 'questions' | 'answers' | 'both', results, answers, math, shadow }) -> div.sheet
 //       results: 批改结果（按题号）；有就在每道题下面显示对错和点评（只在屏幕上）
 //   preparePrint(quiz) / clearPrint()   把卷子放进 #print-root（屏幕上不显示）；之后点按钮时同步调 window.print()
+//   sheetPdf(quiz, { signal }) -> Promise<{ blob, name, pages, bytes }>   A4 的 PDF：发送、打印都用它（手机上从分享面板里打印）
 //   sheetHTML(quiz) -> Promise<string>  单独的 HTML 文件：公式的样式和字体都内嵌在文件里，离线也能看、能打印
 //   sheetLink(quiz) -> Promise<string>  print.html#<卷子内容>：在 Safari 里打开就是这份卷子（内容在 # 后面，不会发给服务器）
 //   packQuiz / unpackQuiz               卷子内容 <-> 网址里的那一串
 //   ensureSheetStyle()                  把样式放进页面（只放一次）
 //   inlineKatexCSS() -> Promise<string>  公式的样式，字体内嵌在里面（导出 HTML、PDF 都用它）
-import { h } from './dom.js';
+import { h, dateText } from './dom.js';
 import { renderRich, inlineNode, plainText } from './rich.js';
+import { renderPdf } from './pdf.js';
+import { APP_NAME } from './config.js';
 
 export const SHEET_CSS = `
 .sheet { color: #111; font-family: -apple-system, "PingFang SC", "Songti SC", "Noto Sans SC", "Microsoft YaHei", sans-serif; font-size: 15.5px; line-height: 1.7; }
@@ -55,12 +58,16 @@ export const SHEET_CSS = `
 }
 @media print {
   @page { size: A4; margin: 15mm 15mm 16mm; }
-  .sheet { font-size: 11.5pt; line-height: 1.6; font-family: "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", -apple-system, "PingFang SC", serif; }
+  .sheet { font-size: 10.5pt; line-height: 1.55; font-family: "Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", -apple-system, "PingFang SC", serif; }
+  .sheet p { margin: 0.2em 0; }
+  .sheet h2 { margin: 0.8em 0 0.3em; }
+  .sheet-q { margin: 0.55em 0; }
+  .sheet-a { margin: 0.4em 0; }
   .sheet h1, .sheet h2, .sheet-q-no { font-family: -apple-system, "PingFang SC", "Heiti SC", "Microsoft YaHei", sans-serif; }
   .sheet .space { display: block; }
-  .sheet .space.s1 { height: 30mm; }
-  .sheet .space.s2 { height: 48mm; }
-  .sheet .space.s3 { height: 70mm; }
+  .sheet .space.s1 { height: 22mm; }
+  .sheet .space.s2 { height: 34mm; }
+  .sheet .space.s3 { height: 48mm; }
   .sheet .fig { max-width: 82mm; }
   .sheet-answers { break-before: page; page-break-before: always; }
   .sheet .q-result, .noprint { display: none !important; }
@@ -117,7 +124,7 @@ function questionBody(q0, o) {
   }
   if (q.type === '计算' || q.type === '解答') {
     const subs = (String(q.text).match(/[（(]\s*\d\s*[)）]/g) || []).length;
-    body.append(h('div', { className: 'space ' + (q.type === '计算' && subs < 2 ? 's1' : subs >= 3 ? 's3' : 's2') }));
+    body.append(h('div', { className: 'space pd-soft ' + (q.type === '计算' && subs < 2 ? 's1' : subs >= 3 ? 's3' : 's2') }));
   }
   return body;
 }
@@ -143,7 +150,7 @@ export function buildSheet(quiz, { part = 'both', results = null, answers = null
         group++;
         const same = qs.filter(x => x.type === q.type);
         const sum = same.reduce((a, x) => a + (Number(x.points) || 0), 0);
-        sheet.append(h('h2', { text: `${CN[group] || group + 1}、${TYPE_NAME[q.type] || q.type}（共 ${same.length} 题${sum ? `，${sum} 分` : ''}）` }));
+        sheet.append(h('h2', { className: 'pd-keep', text: `${CN[group] || group + 1}、${TYPE_NAME[q.type] || q.type}（共 ${same.length} 题${sum ? `，${sum} 分` : ''}）` }));
       }
       const body = questionBody(q, o);
       const r = results && results.find(x => x.no === q.no);
@@ -163,7 +170,7 @@ export function buildSheet(quiz, { part = 'both', results = null, answers = null
     }
   }
   if (part !== 'questions') {
-    const ans = h('div', { className: 'sheet-answers' }, h('h1', { text: (quiz.title || '针对性练习') + '　答案与解析' }), h('hr', { className: 'sheet-rule' }));
+    const ans = h('div', { className: 'sheet-answers pd-newpage' }, h('h1', { text: (quiz.title || '针对性练习') + '　答案与解析' }), h('hr', { className: 'sheet-rule' }));
     for (const q of qs) {
       const a = h('div', { className: 'ans' });
       a.append(renderRich(q.answer || '', o));
@@ -193,6 +200,64 @@ export function preparePrint(quiz) {
 export function clearPrint() {
   const root = document.getElementById('print-root');
   if (root) root.replaceChildren();
+}
+
+// ---- the practice paper as an A4 PDF: the layout of a printed test paper, compact, with room to write under the
+// questions that need working. Sizes are px at 96 dpi (14px = 10.5pt). Nothing here leans on the app's own styles:
+// the same sheet is used inside the picture of every page (pdf.js), where they do not exist.
+const SERIF = '"Songti SC", "STSong", "SimSun", "Noto Serif CJK SC", system-ui, -apple-system, "PingFang SC", serif';
+const SANS = 'system-ui, -apple-system, "PingFang SC", "Heiti SC", "Noto Sans SC", "Microsoft YaHei", sans-serif';
+export const SHEET_PDF_CSS = `
+.sheet, .sheet * { box-sizing: border-box; }
+.sheet { color: #111; background: #fff; font: 400 14px/1.55 ${SERIF}; letter-spacing: normal; word-spacing: normal; text-align: left; text-indent: 0;
+  white-space: normal; overflow-wrap: anywhere; word-break: normal; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+.sheet h1 { margin: 0 0 4px; font: 700 19px/1.35 ${SANS}; text-align: center; }
+.sheet h2 { margin: 12px 0 4px; font: 700 14.5px/1.4 ${SANS}; }
+.sheet p { margin: 0.2em 0; }
+.sheet strong { font-weight: 700; }
+.sheet .nb { white-space: nowrap; }
+.sheet ul, .sheet ol { margin: 0.2em 0; padding-left: 1.4em; }
+.sheet-info { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 22px; margin: 6px 0 2px; font-size: 13px; }
+.sheet-info span::after { content: ''; display: inline-block; width: 5em; border-bottom: 1px solid #333; margin-left: 4px; vertical-align: -2px; }
+.sheet-meta { text-align: center; font-size: 12px; color: #555; margin-bottom: 6px; }
+.sheet-rule { border: 0; border-top: 1.5px solid #222; margin: 6px 0 2px; }
+.sheet-q { display: flex; gap: 0.3em; margin: 8px 0; }
+.sheet-q-no { flex: none; min-width: 1.5em; font-weight: 700; font-family: ${SANS}; }
+.sheet-q-body { flex: 1; min-width: 0; }
+.sheet-q-body > :first-child { margin-top: 0; }
+.sheet .opts { display: grid; gap: 1px 14px; margin: 0.2em 0; }
+.sheet .opts.c4 { grid-template-columns: repeat(4, 1fr); }
+.sheet .opts.c2 { grid-template-columns: repeat(2, 1fr); }
+.sheet .opts.c1 { grid-template-columns: 1fr; }
+.sheet .fig { margin: 0.35em 0; padding: 0; border: 0; background: none; max-width: 300px; }
+.sheet .fig svg { display: block; width: 100%; height: auto; font-family: ${SANS}; }
+.sheet .math-block { margin: 0.3em 0; overflow: hidden; text-align: left; padding-left: 1.2em; }
+.sheet .katex { font-size: 1.05em; }
+.sheet .katex-display { margin: 0.2em 0; }
+.sheet table { border-collapse: collapse; margin: 0.3em 0; }
+.sheet th, .sheet td { border: 1px solid #555; padding: 2px 10px; text-align: center; }
+.sheet .space { display: block; }
+.sheet .space.s1 { height: 84px; }
+.sheet .space.s2 { height: 128px; }
+.sheet .space.s3 { height: 182px; }
+.sheet-answers h1 { margin-top: 0; }
+.sheet-a { display: flex; gap: 0.3em; margin: 6px 0; }
+.sheet-a .ans { font-weight: 700; }
+.sheet-a .sol { font-size: 13px; color: #333; }
+.sheet-a .sol p { margin: 0.12em 0; }
+.sheet-a .sol .math-block { padding-left: 0; }
+.sheet .q-result, .sheet .noprint { display: none; }
+`;
+
+// 文件名：标题里括号前面的那一段（后面是“练两件事：……”，太长）
+export const sheetFileName = title => String(title || '').split(/[（(]/)[0].replace(/[\\/:*?"<>|\s]+/g, ' ').trim().slice(0, 30) || '练习卷';
+
+export async function sheetPdf(quiz, { signal, onProgress } = {}) {
+  const css = (await inlineKatexCSS()) + '\n' + SHEET_PDF_CSS;
+  const node = buildSheet(quiz, { part: 'both', shadow: false });
+  const title = quiz.title || '针对性练习';
+  const made = await renderPdf(node, { css, title, producer: APP_NAME, footer: title.slice(0, 50), signal, onProgress });
+  return { ...made, name: `${sheetFileName(title)} ${dateText(quiz.createdAt || Date.now())}.pdf` };
 }
 
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));

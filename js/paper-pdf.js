@@ -1,6 +1,7 @@
-// 试卷分析导出成 PDF：把报告排成 A4 的版面，交给 pdf.js 做成文件。内容和屏幕上的报告一样，错题带上卷面的照片。
-//   paperReportNode(paper, { child, crops }) -> div.pdoc      crops: { [question id]: { url, width, height } } 每道错题从卷面裁下来的照片
-//   exportPaperPdf(ctx, paper, { onProgress, signal }) -> Promise<{ blob, name, pages: [{ blob, width, height }], bytes }>
+// 试卷分析导出成 PDF：把报告排好版，交给 pdf.js 做成文件。内容和屏幕上的报告一样。
+// 两种版式：phone（默认，页面和手机屏幕一样宽，在手机上直接看）、a4（打印用）。错题详解（带卷面照片）可以不要。
+//   paperReportNode(paper, { child, crops, details, format }) -> div.pdoc      crops: { [question id]: { url, width, height } } 每道错题从卷面裁下来的照片
+//   exportPaperPdf(ctx, paper, { format: 'phone' | 'a4', details: true, onProgress, signal }) -> Promise<{ blob, name, pages: [{ blob, width, height }], bytes }>
 //   pdfName(paper) -> '试卷分析 第一章单元测 2026-12-25.pdf'
 import { h, dateText } from './dom.js';
 import { renderRich, inlineNode } from './rich.js';
@@ -8,7 +9,7 @@ import { tally } from './paper.js';
 import { sectionById } from './catalog.js';
 import { cropDataURL } from './flows.js';
 import { inlineKatexCSS } from './sheet.js';
-import { renderPdf, PAGE } from './pdf.js';
+import { renderPdf, PAGE, PHONE } from './pdf.js';
 import { APP_NAME } from './config.js';
 
 const RICH = { shadow: false, math: 'html' };
@@ -87,6 +88,21 @@ export const REPORT_CSS = `
 .pd-rich .fig { margin: 0.6em 0; padding: 0; max-width: 330px; }
 .pd-rich .fig svg { display: block; width: 100%; height: auto; font-family: system-ui, -apple-system, "PingFang SC", "Helvetica Neue", Arial, sans-serif; }
 .pd-rich .fig-wait, .pd-rich .fig-fail { color: #8A8378; font-size: 12.5px; }
+/* a page as wide as a phone screen */
+.pdoc.phone { font-size: 15.5px; line-height: 1.7; }
+.pdoc.phone .pd-head { gap: 12px; padding-bottom: 12px; }
+.pdoc.phone .pd-title { font-size: 20px; }
+.pdoc.phone .pd-meta { font-size: 12.5px; }
+.pdoc.phone .pd-score { font-size: 32px; }
+.pdoc.phone .pd-score small { font-size: 14px; }
+.pdoc.phone .pd-h2 { margin-top: 24px; font-size: 17px; }
+.pdoc.phone .pd-card { padding: 12px 13px 13px; }
+.pdoc.phone .pd-weak-title { font-size: 16px; }
+.pdoc.phone .pd-weak-meta { margin-left: 0; margin-top: 8px; }
+.pdoc.phone .pd-q-no { font-size: 16px; }
+.pdoc.phone .pd-rich table { font-size: 13px; }
+.pdoc.phone .pd-rich th, .pdoc.phone .pd-rich td { padding: 4px 7px; }
+.pdoc.phone .pd-rich .fig { max-width: 300px; }
 `;
 
 const rich = text => { const d = h('div', { className: 'pd-rich' }); d.append(renderRich(text || '', RICH)); return d; };
@@ -103,7 +119,10 @@ export function pdfName(paper, now = Date.now()) {
   return `试卷分析 ${title} ${dateText(now)}.pdf`;
 }
 
-export function paperReportNode(paper, { child = '', crops = {} } = {}) {
+export const missedOf = paper => ((paper.state && paper.state.questions) || []).filter(q => (q.result || 'unmarked') !== 'right' && (q.diag || q.student_answer || q.text));
+
+export function paperReportNode(paper, { child = '', crops = {}, details = true, format = 'a4' } = {}) {
+  const P = format === 'phone' ? PHONE : PAGE;
   const st = paper.state || {};
   const rep = st.report || { overview: '', strengths: [], weak_points: [], plan: [], talk: '' };
   const qs = st.questions || [];
@@ -137,7 +156,7 @@ export function paperReportNode(paper, { child = '', crops = {} } = {}) {
     kv('为什么会这样', w.why),
     kv('怎么练', w.advice)));
 
-  const missed = qs.filter(q => (q.result || 'unmarked') !== 'right' && (q.diag || q.student_answer || q.text));
+  const missed = details ? missedOf(paper) : [];
   const grid = qs.length ? h('div', { className: 'pd-grid pd-atom' }, ...qs.map(q => {
     const r = MARK[q.result] ? q.result : 'unmarked';
     return h('span', { className: 'pd-cell ' + r }, h('b', { text: q.no }), MARK[r]);
@@ -150,7 +169,7 @@ export function paperReportNode(paper, { child = '', crops = {} } = {}) {
     const crop = crops[q.id];
     let photo = null;
     if (crop && crop.url && crop.width > 0 && crop.height > 0) {
-      const maxW = Math.min(PAGE.w - 2 * PAGE.side, 560), maxH = 250;
+      const maxW = Math.min(P.w - 2 * P.side, 560), maxH = format === 'phone' ? 230 : 250;
       const k = Math.min(1, maxW / crop.width, maxH / crop.height);
       photo = h('img', { className: 'pd-photo', src: crop.url, alt: '', style: { width: Math.round(crop.width * k) + 'px', height: Math.round(crop.height * k) + 'px' } });
     }
@@ -169,7 +188,7 @@ export function paperReportNode(paper, { child = '', crops = {} } = {}) {
   });
 
   const talk = rep.talk ? String(rep.talk).replace(/^可以这样跟她说[:：]\s*/, '') : '';
-  return h('div', { className: 'pdoc' },
+  return h('div', { className: 'pdoc' + (format === 'phone' ? ' phone' : '') },
     head, tallyRow,
     rep.overview ? [h2('总评'), h('div', { className: 'pd-block' }, rich(rep.overview))] : null,
     (rep.strengths || []).length ? [h2('做得好的地方'), h('div', { className: 'pd-block' }, rich(bullets(rep.strengths)))] : null,
@@ -212,13 +231,14 @@ async function cropsFor(ctx, paper, signal) {
   return out;
 }
 
-export async function exportPaperPdf(ctx, paper, { onProgress, signal } = {}) {
+export async function exportPaperPdf(ctx, paper, { format = 'phone', details = true, onProgress, signal } = {}) {
   if (onProgress) onProgress({ step: 'layout' });
-  const [katexCss, crops] = await Promise.all([inlineKatexCSS(), cropsFor(ctx, paper, signal)]);
-  const node = paperReportNode(paper, { child: ctx.settings().child || '', crops });
+  const phone = format !== 'a4';
+  const [katexCss, crops] = await Promise.all([inlineKatexCSS(), details ? cropsFor(ctx, paper, signal) : {}]);
+  const node = paperReportNode(paper, { child: ctx.settings().child || '', crops, details, format: phone ? 'phone' : 'a4' });
   const title = paper.title || (paper.state && paper.state.title) || '数学卷';
   const made = await renderPdf(node, {
-    css: katexCss + '\n' + REPORT_CSS, title: `试卷分析 ${title}`, producer: APP_NAME, footer: `${APP_NAME} · 试卷分析 · ${title}`.slice(0, 60), signal,
+    css: katexCss + '\n' + REPORT_CSS, title: `试卷分析 ${title}`, producer: APP_NAME, footer: phone ? `试卷分析 · ${title}` : `${APP_NAME} · 试卷分析 · ${title}`.slice(0, 60), page: phone ? PHONE : PAGE, signal,
     onProgress: p => { if (onProgress) onProgress({ step: 'pages', ...p }); },
   });
   return { ...made, name: pdfName(paper) };

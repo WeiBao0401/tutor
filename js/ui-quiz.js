@@ -2,8 +2,8 @@
 import { h, put, icon, toast, confirmBox, dayLabel } from './dom.js';
 import { topbar, photoTray, stepsView, notice, richBox, menu, levelChip, errText } from './ui-common.js';
 import { startQuiz, newQuiz, submitGrade, startGrade } from './flows.js';
-import { buildSheet, preparePrint, clearPrint, sheetHTML, sheetLink, ensureSheetStyle } from './sheet.js';
-import { shareFile } from './backup.js';
+import { buildSheet, preparePrint, clearPrint, sheetPdf, ensureSheetStyle } from './sheet.js';
+import { shareFile, canShareFiles } from './backup.js';
 import { loadProfile } from './profile.js';
 
 export function createQuiz(ctx) {
@@ -13,7 +13,7 @@ export function createQuiz(ctx) {
   let token = 0;
   let part = 'questions';
   let grading = false;   // the photo tray for grading is open
-  let ready = null;      // { id, file: Promise<html>, html, link: Promise<url> }: the printable versions, built once per quiz
+  let ready = null;      // { id, pdf: Promise<{ blob, name, pages }>, made }: the A4 PDF, built once per quiz as soon as the page opens
 
   function hide() {
     if (unwatch) unwatch();
@@ -145,38 +145,48 @@ export function createQuiz(ctx) {
       h('div', { className: 'muted small', style: { marginTop: '2px' }, text: `${qs.length} 题 · 满分 ${full} 分 · 建议 ${quiz.minutes || qs.length * 4} 分钟 · ${dayLabel(quiz.createdAt)}` }),
       h('div', { className: 'verify ' + (unverified ? 'unverified' : 'same'), style: { marginTop: '10px' } }, icon(unverified ? 'alert' : 'check', 17), h('span', { text: checkNote })));
 
-    // The printable versions are built ahead of the tap: iOS opens the print dialog and the share sheet only straight
-    // from a tap, so the handlers below must not wait for anything slow.
+    // The PDF is made ahead of the tap: iOS opens the share sheet (and the print dialog) only straight from a tap, so
+    // the handlers below must not wait for anything slow. The buttons wake up when the file is there.
     if (!ready || ready.id !== quiz.id) {
-      preparePrint(quiz);
-      const made = { id: quiz.id, file: sheetHTML(quiz), link: sheetLink(quiz), html: '' };
-      made.file.then(html => { made.html = html; }).catch(() => {});
+      preparePrint(quiz);   // for a browser without a share sheet: window.print() prints this
+      const made = { id: quiz.id, pdf: null, made: null, failed: null };
+      made.pdf = sheetPdf(quiz).then(m => { made.made = m; return m; });
+      made.pdf.catch(e => { made.failed = e; console.warn('quiz pdf', e); });
       ready = made;
-      ready.file.catch(() => {});
-      ready.link.catch(() => {});
     }
     const mine = ready;
-    const printBtn = h('button', { type: 'button', className: 'btn', on: { click: () => {
-      try { window.print(); } catch (e) { toast('这里调不起打印，试试下面的另外两个办法'); }
-    } } }, icon('print', 20), '打印');
-    const fileBtn = h('button', { type: 'button', className: 'btn quiet', on: { click: async () => {
-      fileBtn.disabled = true;
+    const share = canShareFiles();
+    const send = async (btn, hint) => {
+      if (!mine.made) { toast(mine.failed ? 'PDF 没生成出来：' + errText(mine.failed) : 'PDF 还在生成，稍等一下再点'); return; }
+      btn.disabled = true;
       try {
-        const html = mine.html || await mine.file;   // already built: the share sheet opens straight from the tap
-        const how = await shareFile(new Blob([html], { type: 'text/html' }), `${fileName(quiz.title)}.html`, 'text/html');
-        if (how === 'downloaded') toast('文件已下载');
-        else if (how === 'blocked') toast('没发出去，再点一次“发送文件”');
+        const how = await shareFile(mine.made.blob, mine.made.name, 'application/pdf');   // the file is ready: the sheet opens straight from this tap
+        if (how === 'downloaded') toast('PDF 已下载');
+        else if (how === 'blocked') toast('没打开分享面板，再点一次');
+        else if (how === 'shared' && hint) toast(hint);
       } catch (e) { toast(errText(e)); }
-      fileBtn.disabled = false;
-    } } }, icon('share', 20), '发送文件');
-    // From the home-screen app, x-safari-https:// hands the page to Safari, where printing always works.
-    const safari = h('a', { className: 'link', text: '在 Safari 里打印', attrs: { href: '#', target: '_blank', rel: 'noopener' },
-      on: { click: e => { if (safari.getAttribute('href') === '#') { e.preventDefault(); toast('还在准备，稍等一下再点'); } } } });
-    mine.link.then(url => { safari.setAttribute('href', navigator.standalone ? 'x-safari-' + url : url); }).catch(() => { safari.hidden = true; });
+      btn.disabled = false;
+    };
+    // On the iPhone a home-screen app cannot open the print dialog itself (window.print() does nothing there):
+    // printing goes through the share sheet, which has 打印 in it. Elsewhere the browser prints the hidden sheet.
+    const printBtn = h('button', { type: 'button', className: 'btn', on: { click: () => {
+      if (share) { send(printBtn); return; }
+      try { window.print(); } catch (e) { toast('这里调不起打印，用“发送 PDF”把文件传到电脑上打印'); }
+    } } }, icon('print', 20), '打印');
+    const fileBtn = h('button', { type: 'button', className: 'btn quiet', on: { click: () => send(fileBtn) } }, icon('share', 20), '发送 PDF');
+    const state = h('span', { text: 'PDF 正在生成…' });
+    const wake = () => {
+      const m = mine.made;
+      printBtn.disabled = share && !m;
+      fileBtn.disabled = !m;
+      state.textContent = m ? `PDF 已生成：A4 纸 ${m.pages.length} 页，答案和解析另起一页。` : mine.failed ? 'PDF 没生成出来，退出这一页再进来试一次。' : 'PDF 正在生成…';
+    };
+    wake();
+    mine.pdf.then(wake, wake);
     const actions = h('div', { style: { marginTop: '12px' } },
       h('div', { className: 'btn-row' }, printBtn, fileBtn),
-      h('p', { className: 'muted small', style: { margin: '8px 2px 0' } },
-        `打印出来让${child}用纸笔做，答案和解析从新的一页开始。点“打印”没反应的话，可以`, safari, '，或用“发送文件”传到电脑上打印。'));
+      h('p', { className: 'muted small', style: { margin: '8px 2px 0' } }, state,
+        share ? '点“打印”后，在弹出的面板里选“打印”，再选打印机。' : ''));
 
     // 批改结果
     let result = null;
@@ -267,7 +277,6 @@ export function createQuiz(ctx) {
   const plain = s => String(s || '').replace(/[\s$]/g, '');
   const round = n => Math.round(Number(n) * 10) / 10;
   const inline = text => { const b = richBox(text); b.style.fontSize = 'inherit'; b.style.lineHeight = 'inherit'; return b; };
-  const fileName = t => String(t || '练习卷').replace(/[\\/:*?"<>|\s]+/g, ' ').trim().slice(0, 30) || '练习卷';
 
   return { el, show, hide };
 }

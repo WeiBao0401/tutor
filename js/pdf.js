@@ -1,7 +1,7 @@
-// 把一段排好版的内容做成 A4 的 PDF 文件。全部在这台手机上完成，不经过任何服务器，也不用别的库。
-//   buildPdf(pages, { title, producer, at }) -> Uint8Array     pages: [{ jpeg: Uint8Array, width, height }]，每页一张整页的图
+// 把一段排好版的内容做成 PDF 文件（A4，或者手机屏幕那么宽的页面）。全部在这台手机上完成，不经过任何服务器，也不用别的库。
+//   buildPdf(pages, { title, producer, at }) -> Uint8Array     pages: [{ jpeg: Uint8Array, width, height, w, h }]，每页一张整页的图；w、h 是页面大小（pt），不给就是 A4
 //   planBreaks(tree, pageH) -> [y]                              每一页从哪里开始：不把一行字、一个公式、一张图切成两半
-//   renderPdf(node, { css, title, footer, onProgress }) -> Promise<{ blob, pages: [{ blob, width, height }], bytes, paints }>
+//   renderPdf(node, { css, title, footer, page, onProgress }) -> Promise<{ blob, pages: [{ blob, width, height }], bytes, paints }>   page: PAGE（A4）或 PHONE
 //
 // How a page is drawn. The content is laid out once, off screen, inside a shadow root (so the app's own styles cannot
 // reach it) at the width of an A4 page. The same markup and the same style sheet are then handed to the browser as an
@@ -45,8 +45,9 @@ export function buildPdf(pages, { title = '', producer = '', at = Date.now() } =
   obj(3, `<< /Title ${hexText(title)} /Producer ${hexText(producer)} /CreationDate (${pdfDate(at)}) >>`);
   pages.forEach((p, i) => {
     const a = 4 + 3 * i;
-    const draw = `q ${A4.w} 0 0 ${A4.h} 0 0 cm /Im0 Do Q`;
-    obj(a, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${A4.w} ${A4.h}] /Resources << /XObject << /Im0 ${a + 1} 0 R >> >> /Contents ${a + 2} 0 R >>`);
+    const w = p.w > 0 ? +p.w.toFixed(2) : A4.w, hh = p.h > 0 ? +p.h.toFixed(2) : A4.h;
+    const draw = `q ${w} 0 0 ${hh} 0 0 cm /Im0 Do Q`;
+    obj(a, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${hh}] /Resources << /XObject << /Im0 ${a + 1} 0 R >> >> /Contents ${a + 2} 0 R >>`);
     obj(a + 1, `<< /Type /XObject /Subtype /Image /Width ${p.width} /Height ${p.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpeg.length} >>\nstream\n`, p.jpeg, '\nendstream');
     obj(a + 2, `<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`);
   });
@@ -63,15 +64,18 @@ export function buildPdf(pages, { title = '', producer = '', at = Date.now() } =
 }
 
 // ---------------------------------------------------------------- pure: where the pages break
-// tree = { top, bottom, atom, keep, kids: [tree] }   positions in px from the top of the content
+// tree = { top, bottom, atom, keep, page, soft, kids: [tree] }   positions in px from the top of the content
 //   atom: must not be cut (a line of text, a formula, a figure, a photo, a table row)
 //   keep: stays on the same page as what follows it (a heading)
+//   page: starts a new page (the answers of a practice paper)
+//   soft: this much at the end of an atom is blank room to write in and may fall off the end of the page
 // A page holds pageH px. Only atoms are kept whole: the padding and frame at the end of a box may hang over the end of
 // the page (the painter lets them run a little into the bottom margin).
 export function planBreaks(tree, pageH) {
   const starts = [0];
   let start = 0;
   const fits = y => y <= start + pageH + 0.5;
+  const end = n => n.bottom - (n.soft || 0);
   const cut = y => { if (y > start + 1) { start = y; starts.push(y); return true; } return false; };
   // the first thing after a heading that is not a heading itself (a heading may be followed by another one)
   const firstBody = n => {
@@ -81,13 +85,17 @@ export function planBreaks(tree, pageH) {
     return last;
   };
 
+  // does something inside it ask for a new page? (then it is walked even if all of it would fit on this page)
+  const forced = n => !n.atom && (n.kids || []).some(k => k.page || forced(k));
+
   // lead: where to cut if a new page has to start before n (the top of the box n opens, so its frame goes along)
   const place = (n, lead) => {
-    if (fits(n.bottom)) return;
+    if (n.page) cut(lead);
+    if (fits(n.atom ? end(n) : n.bottom) && !forced(n)) return;
     if (n.atom || !n.kids || !n.kids.length) {
-      if (n.bottom - lead <= pageH && cut(lead)) return;
+      if (end(n) - lead <= pageH && cut(lead)) return;
       if (n.top - start > pageH / 2) cut(lead);            // too tall for any page: start it on a fresh one, then slice
-      while (!fits(n.bottom)) { start += pageH; starts.push(start); }
+      while (!fits(end(n))) { start += pageH; starts.push(start); }
       return;
     }
     n.kids.forEach((k, i) => {
@@ -95,7 +103,7 @@ export function planBreaks(tree, pageH) {
       const next = n.kids[i + 1];
       if (k.keep && next && fits(k.bottom)) {
         const f = firstBody(next);
-        if (!fits(f.bottom) && f.bottom - l <= pageH) cut(l);
+        if (!fits(end(f)) && end(f) - l <= pageH) cut(l);
       }
       place(k, l);
     });
@@ -106,17 +114,25 @@ export function planBreaks(tree, pageH) {
 
 // ---------------------------------------------------------------- browser: layout, painting
 
-export const PAGE = { w: 794, h: 1123, top: 52, bottom: 66, side: 50, slack: 20, scale: 2, quality: 0.9 };   // px at 96 dpi
+export const PAGE = { w: 794, h: 1123, top: 52, bottom: 66, side: 50, slack: 20, scale: 2, quality: 0.9, foot: 28 };   // A4, px at 96 dpi
+// A page as wide as a phone screen: opened on a phone, the text is the size the app itself shows it at.
+export const PHONE = { w: 414, h: 896, top: 26, bottom: 44, side: 20, slack: 10, scale: 3, quality: 0.8, foot: 17 };
 
 const ATOM_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TR', 'IMG', 'HR', 'PRE', 'FIGURE', 'svg', 'SVG', 'CANVAS', 'DT', 'DD']);
 const ATOM_CLASS = ['pd-atom', 'math-block', 'katex-display', 'katex', 'fig'];
 
 function measure(el, origin) {
   const r = el.getBoundingClientRect();
-  const node = { top: r.top - origin, bottom: r.bottom - origin, atom: false, keep: el.classList.contains('pd-keep'), kids: [] };
-  if (ATOM_TAGS.has(el.tagName) || ATOM_CLASS.some(c => el.classList.contains(c))) { node.atom = true; return node; }
+  const node = { top: r.top - origin, bottom: r.bottom - origin, atom: false, keep: el.classList.contains('pd-keep'), page: el.classList.contains('pd-newpage'), kids: [] };
+  const whole = () => {   // room to write at the very end of it (.pd-soft): half of that may be given up at the end of a page
+    node.atom = true;
+    const sp = [...el.querySelectorAll('.pd-soft')].pop();
+    if (sp) { const s = sp.getBoundingClientRect(); if (s.height > 0 && r.bottom - s.bottom < 6) node.soft = s.height * 0.5; }
+    return node;
+  };
+  if (ATOM_TAGS.has(el.tagName) || ATOM_CLASS.some(c => el.classList.contains(c))) return whole();
   const display = getComputedStyle(el).display;
-  if (/flex|grid/.test(display) && !el.classList.contains('pd-flow')) { node.atom = true; return node; }
+  if (/flex|grid/.test(display) && !el.classList.contains('pd-flow')) return whole();
   for (const c of el.childNodes) if (c.nodeType === 3 && c.nodeValue.trim()) { node.atom = true; return node; }   // text of its own: a paragraph
   for (const c of el.children) {
     const d = getComputedStyle(c).display;
@@ -126,6 +142,18 @@ function measure(el, origin) {
   }
   if (!node.kids.length) node.atom = true;
   return node;
+}
+
+// A formula or a table wider than the page is made smaller until it fits (on a phone-wide page that happens).
+function shrinkWide(node) {
+  for (let pass = 0; pass < 2; pass++) {
+    for (const el of node.querySelectorAll('.math-block, table')) {
+      const table = el.tagName === 'TABLE';
+      const have = table ? (el.parentElement ? el.parentElement.clientWidth : 0) : el.clientWidth;
+      const need = table ? el.offsetWidth : el.scrollWidth;
+      if (have > 0 && need > have + 1) el.style.fontSize = Math.max(7, parseFloat(getComputedStyle(el).fontSize) * have / need * 0.98).toFixed(2) + 'px';
+    }
+  }
 }
 
 const xmlText = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -158,8 +186,8 @@ function fingerprint(canvas, probe) {
 
 // node: the content, built with renderRich(text, { shadow: false }) for rich text; css: its whole style sheet (formula
 // styles with their fonts inlined included). footer: text for the bottom left of every page.
-export async function renderPdf(node, { css = '', title = '', footer = '', producer = '', onProgress, signal } = {}) {
-  const P = PAGE;
+export async function renderPdf(node, { css = '', title = '', footer = '', producer = '', page = PAGE, onProgress, signal } = {}) {
+  const P = { ...PAGE, ...page };
   const contentH = P.h - P.top - P.bottom;
   const stop = () => { if (signal && signal.aborted) { const e = new Error('已取消'); e.code = 'abort'; throw e; } };
 
@@ -182,6 +210,7 @@ export async function renderPdf(node, { css = '', title = '', footer = '', produ
     node.getBoundingClientRect();                       // first layout: asks for the formula fonts it needs
     if (document.fonts && document.fonts.ready) await Promise.race([document.fonts.ready, sleep(4000)]);
     stop();
+    shrinkWide(node);
 
     const box = node.getBoundingClientRect();
     const tree = measure(node, box.top);
@@ -262,18 +291,24 @@ export async function renderPdf(node, { css = '', title = '', footer = '', produ
       ctx.fillStyle = '#8A8378';
       ctx.font = `${10.5 * s}px system-ui, -apple-system, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif`;
       ctx.textBaseline = 'alphabetic';
-      const fy = (P.h - 28) * s;
-      ctx.textAlign = 'left';
-      if (footer) ctx.fillText(footer, P.side * s, fy);
+      const fy = (P.h - P.foot) * s;
+      const no = `${i + 1} / ${starts.length}`;
       ctx.textAlign = 'right';
-      ctx.fillText(`${i + 1} / ${starts.length}`, (P.w - P.side) * s, fy);
+      ctx.fillText(no, (P.w - P.side) * s, fy);
+      if (footer) {   // cut to the room left of the page number
+        const room = (P.w - 2 * P.side) * s - ctx.measureText(no).width - 14 * s;
+        let text = footer;
+        while (text.length > 1 && ctx.measureText(text).width > room) text = text.slice(0, -2) + '…';
+        ctx.textAlign = 'left';
+        ctx.fillText(text, P.side * s, fy);
+      }
 
       const blob = await toBlob(canvas, 'image/jpeg', P.quality);
-      pages.push({ blob, width: canvas.width, height: canvas.height });
+      pages.push({ blob, width: canvas.width, height: canvas.height, w: P.w * 0.75, h: P.h * 0.75 });
     }
 
     stop();
-    const jpegs = await Promise.all(pages.map(async p => ({ jpeg: new Uint8Array(await p.blob.arrayBuffer()), width: p.width, height: p.height })));
+    const jpegs = await Promise.all(pages.map(async p => ({ jpeg: new Uint8Array(await p.blob.arrayBuffer()), width: p.width, height: p.height, w: p.w, h: p.h })));
     const bytes = buildPdf(jpegs, { title, producer });
     return { blob: new Blob([bytes], { type: 'application/pdf' }), pages, bytes: bytes.length, paints };
   } finally {
