@@ -1,10 +1,12 @@
-// 拍试卷（数学）：#/paper/new 拍照；#/paper/<id> 分析进度，然后是薄弱点报告、逐题情况、出练习卷。
+// 拍试卷（数学）：#/paper/new 拍照；#/paper/<id> 分析进度，然后是薄弱点报告、逐题情况、出练习卷、导出 PDF。
 import { h, put, icon, toast, confirmBox, dayLabel } from './dom.js';
 import { topbar, photoTray, stepsView, notice, richBox, menu, levelChip, markDot, viewPhoto, errText, MARK_TEXT } from './ui-common.js';
 import { newPaper, startPaper, newQuiz, newProblemThread, cropDataURL, dataURLToBlob } from './flows.js';
 import { tally } from './paper.js';
 import { sectionById } from './catalog.js';
 import { thumb } from './image.js';
+import { exportPaperPdf } from './paper-pdf.js';
+import { shareFile } from './backup.js';
 
 const sectionName = id => { const s = sectionById(id); return s ? `${s.id} ${s.title}` : id ? String(id) : ''; };
 const COUNTS = [6, 8, 10, 12];
@@ -14,11 +16,20 @@ export function createPaper(ctx) {
   let paper = null;
   let unwatch = null;
   let token = 0;
+  let pdf = null;          // { key, made, urls }: the PDF of this report, kept while this screen is open
+  let closeExport = null;  // closes the export sheet if it is open
+
+  function dropPdf() {
+    if (pdf) for (const u of pdf.urls) URL.revokeObjectURL(u);
+    pdf = null;
+  }
 
   function hide() {
     if (unwatch) unwatch();
     unwatch = null;
     token++;
+    if (closeExport) closeExport();
+    dropPdf();
   }
 
   async function show({ id }) {
@@ -160,7 +171,9 @@ export function createPaper(ctx) {
     const quizBtn = h('button', { type: 'button', className: 'btn block', on: { click: () => quizSheet(rep.weak_points) } }, icon('pencil', 20), '针对薄弱点出一套练习卷');
 
     put(el,
-      topbar({ title: '试卷分析', onBack: () => ctx.back(), right: [h('button', { type: 'button', className: 'topbar-btn', attrs: { 'aria-label': '更多' }, on: { click: more } }, icon('more', 22))] }),
+      topbar({ title: '试卷分析', onBack: () => ctx.back(), right: [
+        h('button', { type: 'button', className: 'topbar-btn', attrs: { 'aria-label': '导出 PDF' }, on: { click: exportSheet } }, icon('share', 22)),
+        h('button', { type: 'button', className: 'topbar-btn', attrs: { 'aria-label': '更多' }, on: { click: more } }, icon('more', 22))] }),
       pagesStrip(),
       score,
       rep.overview ? h('div', { className: 'card' }, h('div', { className: 'label', text: '总评' }), richBox(rep.overview)) : null,
@@ -275,9 +288,74 @@ export function createPaper(ctx) {
     document.body.append(back, sheet);
   }
 
+  // 导出 PDF：先在手机上把报告排成 A4 页面、做成文件（几秒到十几秒），做好以后再点一下才打开系统的分享面板。
+  // iPhone 只在点按的那一下里允许打开分享面板，所以不能做完自动弹出来。
+  function exportSheet() {
+    if (closeExport) return;
+    const ctrl = new AbortController();
+    const key = paper.id + ':' + (paper.updatedAt || 0);
+    const body = h('div', {});
+    const back = h('div', { className: 'overlay modal' });
+    const sheet = h('div', { className: 'sheet-menu export-sheet' }, h('div', { className: 'export-title', text: '导出 PDF' }), body);
+    const close = () => { ctrl.abort(); back.remove(); sheet.remove(); closeExport = null; };
+    back.addEventListener('click', close);
+    closeExport = close;
+    document.body.append(back, sheet);
+
+    const viewPage = url => {
+      const v = h('div', { className: 'overlay page-view', attrs: { role: 'dialog' } }, h('img', { src: url, alt: 'PDF 页面' }));
+      v.addEventListener('click', () => v.remove());
+      document.body.append(v);
+    };
+    const sizeText = n => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+
+    const showDone = () => {
+      const made = pdf.made;
+      const shareBtn = h('button', { type: 'button', className: 'btn block', on: { click: async () => {
+        shareBtn.disabled = true;
+        try {
+          const how = await shareFile(made.blob, made.name, 'application/pdf');   // the file is ready: the share sheet opens straight from this tap
+          if (how === 'downloaded') toast('PDF 已下载');
+          else if (how === 'blocked') toast('没发出去，再点一次');
+        } catch (e) { toast(errText(e)); }
+        shareBtn.disabled = false;
+      } } }, icon('share', 20), '分享或保存 PDF');
+      put(body,
+        h('div', { className: 'muted small', text: `${made.pages.length} 页 · ${sizeText(made.bytes)} · 点小图可以放大看` }),
+        h('div', { className: 'pdf-pages' }, ...pdf.urls.map((u, i) => h('button', { type: 'button', attrs: { 'aria-label': `第 ${i + 1} 页` }, on: { click: () => viewPage(u) } }, h('img', { src: u, alt: '' })))),
+        h('div', { style: { marginTop: '14px' } }, shareBtn),
+        h('div', { className: 'muted small center', style: { marginTop: '8px' }, text: '可以发到微信，也可以存到“文件”或打印。' }));
+    };
+
+    const run = async () => {
+      const line = h('span', { text: '正在排版…' });
+      const fill = h('i', { style: { width: '4%' } });
+      put(body, h('div', { className: 'status-line' }, h('span', { className: 'spin' }), line), h('div', { className: 'bar' }, fill),
+        h('div', { className: 'muted small', style: { marginTop: '10px' }, text: '在手机上生成，不上传。请先别离开这一页。' }));
+      try {
+        const made = await exportPaperPdf(ctx, paper, { signal: ctrl.signal, onProgress: p => {
+          if (p.step !== 'pages') return;
+          line.textContent = `正在生成第 ${p.page} / ${p.pages} 页…`;
+          fill.style.width = Math.round(4 + 96 * (p.page - 1) / p.pages) + '%';
+        } });
+        if (ctrl.signal.aborted) return;
+        dropPdf();
+        pdf = { key, made, urls: made.pages.map(pg => URL.createObjectURL(pg.blob)) };
+        showDone();
+      } catch (e) {
+        if (ctrl.signal.aborted || (e && e.code === 'abort')) return;
+        console.warn('export pdf', e);
+        put(body, notice('err', 'PDF 没生成出来：' + errText(e), h('button', { type: 'button', className: 'btn small', text: '再试一次', on: { click: run } })));
+      }
+    };
+    if (pdf && pdf.key === key) showDone(); else run();
+  }
+
   function more() {
     const running = !!ctx.jobs.get(paper.id);
+    const done = !running && paper.status === 'done';
     menu([
+      done ? { icon: 'share', text: '导出 PDF', run: exportSheet } : null,
       !running ? { icon: 'redo', text: '重新分析这份卷子', run: async () => {
         if (!(await confirmBox('重新分析会换掉现在的报告。', '重新分析'))) return;
         paper.state = {};

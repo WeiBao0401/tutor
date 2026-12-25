@@ -6,6 +6,7 @@
 //   sheetLink(quiz) -> Promise<string>  print.html#<卷子内容>：在 Safari 里打开就是这份卷子（内容在 # 后面，不会发给服务器）
 //   packQuiz / unpackQuiz               卷子内容 <-> 网址里的那一串
 //   ensureSheetStyle()                  把样式放进页面（只放一次）
+//   inlineKatexCSS() -> Promise<string>  公式的样式，字体内嵌在里面（导出 HTML、PDF 都用它）
 import { h } from './dom.js';
 import { renderRich, inlineNode, plainText } from './rich.js';
 
@@ -204,7 +205,7 @@ function b64(bytes) {
 
 // katex.min.css with its fonts (woff2 only) inlined as data: URLs, so the exported file needs nothing else.
 let katexCss = null;
-async function inlineKatexCSS() {
+export async function inlineKatexCSS() {
   if (katexCss) return katexCss;
   const base = new URL('../vendor/katex/', import.meta.url);
   const res = await fetch(new URL('katex.min.css', base));
